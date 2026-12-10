@@ -31,7 +31,6 @@ targets:
         excludes:
           - "Core/Generated/lightcraft_androidFFI.h"
           - "Core/Generated/lightcraft_androidFFI.modulemap"
-          - "Core/Generated/module.modulemap"
     info:
       path: LightCraftSync/Info.plist
       properties:
@@ -58,8 +57,7 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: io.github.mrbean56.lightcraftsync
-        # module.modulemap + lightcraft_androidFFI.h (from uniffi-bindgen), for `import lightcraft_androidFFI`
-        SWIFT_INCLUDE_PATHS: $(SRCROOT)/LightCraftSync/Core/Generated
+        # `import lightcraft_androidFFI` resolves through LightCraftCore.xcframework's modulemap.
         TARGETED_DEVICE_FAMILY: "1,2"
     dependencies:
       - framework: Frameworks/LightCraftCore.xcframework

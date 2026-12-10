@@ -51,18 +51,16 @@ done
 mkdir -p "$GEN"
 echo "==> uniffi-bindgen generate (swift)"
 cargo run --quiet -p lightcraft-android-bindgen -- generate --library "$DEVICE_LIB" --language swift --out-dir "$GEN"
-# Swift needs the C module map under the name clang looks for when it sits in a search path.
-if [ -f "$GEN/lightcraft_androidFFI.modulemap" ]; then
-    cp "$GEN/lightcraft_androidFFI.modulemap" "$GEN/module.modulemap"
-fi
-
 rm -rf "$OUT"
 mkdir -p "$APP/Frameworks" "$CARGO_TARGET_DIR/ios-sim-fat"
 # only the C header and the module map go into the XCFramework's Headers (not the Swift file)
 HEADERS="$CARGO_TARGET_DIR/ios-headers"
 rm -rf "$HEADERS"
 mkdir -p "$HEADERS"
-cp "$GEN/lightcraft_androidFFI.h" "$GEN/module.modulemap" "$HEADERS/"
+cp "$GEN/lightcraft_androidFFI.h" "$HEADERS/"
+# Only the XCFramework declares the module: a copy in Generated/ made the Clang scanner report
+# "redefinition of module 'lightcraft_androidFFI'".
+cp "$GEN/lightcraft_androidFFI.modulemap" "$HEADERS/module.modulemap"
 echo "==> lipo the simulator slices"
 lipo -create "$SIM_ARM_LIB" "$SIM_X86_LIB" -output "$CARGO_TARGET_DIR/ios-sim-fat/$LIB"
 echo "==> xcodebuild -create-xcframework"
