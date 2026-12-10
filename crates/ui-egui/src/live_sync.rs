@@ -14,7 +14,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
 
-use lightcraft_sync_client::{ClientConfig, Event, PairedCredentials, SyncClient, pair_pin_as, pair_qr_as};
+use lightcraft_sync_client::{ClientConfig, Event, PairedCredentials, SyncClient, TrustMode, pair_pin_trust, pair_qr_as};
+use lightcraft_sync_proto::WS_PATH;
 use lightcraft_sync_glue::credentials;
 use lightcraft_sync_glue::files::{self, Known};
 use lightcraft_sync_glue::{Action, AnnounceQueue, Glue, Local};
@@ -1240,7 +1241,7 @@ impl LiveSync {
     }
 
     /// Start PIN or QR pairing on a worker thread (the network exchange blocks).
-    pub fn pair(&mut self, url: Option<String>, host: String, port: u16, pin: String) {
+    pub fn pair(&mut self, url: Option<String>, host: String, port: u16, pin: String, trust: TrustMode, path: String) {
         if self.pair_busy || self.library.is_none() {
             return;
         }
@@ -1254,7 +1255,8 @@ impl LiveSync {
             let outcome: PairOutcome = if let Some(url) = url {
                 pair_qr_as(&url, Some(name), Some(DeviceKind::Desktop)).map(|c| (c, None)).map_err(|e| e.to_string())
             } else {
-                pair_pin_as(&host, port, &pin, None, Some(name), Some(DeviceKind::Desktop))
+                let path = if path.trim().is_empty() { WS_PATH } else { path.trim() };
+                pair_pin_trust(&host, port, path, &pin, trust, None, Some(name), Some(DeviceKind::Desktop))
                     .map(|(c, code)| (c, Some(code)))
                     .map_err(|e| e.to_string())
             };
@@ -1413,7 +1415,7 @@ pub fn handover_prompt(app: &mut LightcraftApp, ctx: &egui::Context) {
 
 /// The Sync panel's body (a dialog): pairing, the live status, the roots, travel and unpairing.
 pub fn dialog_body(app: &mut LightcraftApp, ui: &mut egui::Ui, dlg: &mut Dialog) {
-    let Dialog::Sync { url, host, pin, port, mode, force_confirm, unpair_confirm } = dlg else { return };
+    let Dialog::Sync { url, host, pin, port, mode, trust, path, force_confirm, unpair_confirm } = dlg else { return };
     let t = crate::theme::Tokens::get(ui.ctx());
     ui.set_min_width(480.0);
     let paired = app.live_sync.paired();
@@ -1440,16 +1442,30 @@ pub fn dialog_body(app: &mut LightcraftApp, ui: &mut egui::Ui, dlg: &mut Dialog)
                 let _ = r;
             });
             crate::text_field::TextField::singleline("field:syncPin", pin).hint(i18n::tr("6-digit PIN")).width(140.0).show(ui);
+            ui.add_space(4.0);
+            ui.label(i18n::tr("How the hub's TLS is trusted:"));
+            ui.horizontal(|ui| {
+                if crate::widgets::text_button(ui, "syncTrustPinned", i18n::tr("Its own certificate"), *trust != "webpki").clicked() {
+                    *trust = "pinned".into();
+                }
+                if crate::widgets::text_button(ui, "syncTrustWebpki", i18n::tr("Public certificate (proxy or tunnel)"), *trust == "webpki").clicked() {
+                    *trust = "webpki".into();
+                }
+            });
+            if *trust == "webpki" {
+                crate::text_field::TextField::singleline("field:syncPath", path).hint(i18n::tr("WebSocket path (/sync)")).width(180.0).show(ui);
+            }
             if ui.add_enabled(!app.live_sync.pair_busy, egui::Button::new(i18n::tr("Pair with PIN"))).clicked() {
                 let (h, p, n) = (host.clone(), *port, pin.clone());
-                app.live_sync.pair(None, h, p, n);
+                let t = if *trust == "webpki" { TrustMode::WebPki } else { TrustMode::Pinned };
+                app.live_sync.pair(None, h, p, n, t, path.clone());
             }
         } else {
             ui.label(i18n::tr("Paste the hub's pairing link (lcsync://…) or scan its QR code on the phone:"));
             crate::text_field::TextField::singleline("field:syncUrl", url).hint("lcsync://host:port/pair?t=…&fp=…").width(440.0).show(ui);
             if ui.add_enabled(!app.live_sync.pair_busy, egui::Button::new(i18n::tr("Pair"))).clicked() {
                 let u = url.trim().to_string();
-                app.live_sync.pair(Some(u), String::new(), 0, String::new());
+                app.live_sync.pair(Some(u), String::new(), 0, String::new(), TrustMode::Pinned, String::new());
             }
         }
         pair_feedback(app, ui, &t);
@@ -1466,7 +1482,17 @@ pub fn dialog_body(app: &mut LightcraftApp, ui: &mut egui::Ui, dlg: &mut Dialog)
         });
     };
     if let Some(creds) = &creds {
-        row(ui, "Hub", format!("{}:{}", creds.host, creds.port));
+        let path = if creds.ws_path() == "/sync" { String::new() } else { format!(" {}", creds.ws_path()) };
+        row(ui, "Hub", format!("{}:{}{path}", creds.host, creds.port));
+        row(
+            ui,
+            "Trust",
+            match creds.trust {
+                TrustMode::Pinned => i18n::tr("this hub's own certificate, pinned"),
+                TrustMode::WebPki => i18n::tr("the hostname's public certificate"),
+            }
+            .to_string(),
+        );
         row(ui, "Device", app.live_sync.device_name.clone());
     }
     let holder = status.holder_name();
