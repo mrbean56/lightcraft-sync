@@ -1,0 +1,45 @@
+# LightCraft Sync hub — TrueNAS SCALE custom app (compose YAML).
+#
+# Apps -> Discover -> Custom App (or "Install via YAML" on 24.10+), paste this file. Replace
+# /mnt/tank/apps/lightcraft-sync with your pool/dataset path: TrueNAS requires absolute host paths.
+# Keep that dataset (not the app) in a periodic snapshot task — /data is the library replica.
+#
+# Pair a device from the TrueNAS shell:
+#   sudo docker exec -it lightcraft-sync lightcraft-sync pair pin --data /data
+#   sudo docker exec -it lightcraft-sync lightcraft-sync pair qr --data /data --host 203.0.113.10
+#
+# Ports: 7991 is the TLS WebSocket clients connect to; 7990 is the admin UI. TrueNAS publishes on
+# every interface, so keep 7990 on the LAN (firewall rule) or put the proxy of docs/reverse-proxy.md
+# in front of it.
+
+services:
+  lightcraft-sync:
+    image: ghcr.io/mrbean56/lightcraft-sync:0.22.0-sync.1
+    container_name: lightcraft-sync
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    ports:
+      - "7991:7991/tcp"
+      - "7990:7990/tcp"
+    environment:
+      LCS_DATA: /data
+      LCS_LISTEN: 0.0.0.0:7991
+      LCS_ADMIN_LISTEN: 0.0.0.0:7990
+      LCS_NAME: lightcraft-sync
+      # Match the dataset owner; TrueNAS runs custom apps as root, so 0/0 is also valid.
+      PUID: "1000"
+      PGID: "1000"
+    # Behind a TLS-terminating proxy (docs/reverse-proxy.md, mode A): let the proxy own TLS and
+    # publish 7991 on the host loopback only (127.0.0.1:7991:7991).
+    # command: ["serve", "--tls", "none", "--pair-trust", "webpki"]
+    volumes:
+      - /mnt/tank/apps/lightcraft-sync:/data
+    tmpfs:
+      - /tmp
+    healthcheck:
+      test: ["CMD", "lightcraft-sync", "health"]
+      interval: 30s
+      timeout: 5s
+      start_period: 10s
+      retries: 3
