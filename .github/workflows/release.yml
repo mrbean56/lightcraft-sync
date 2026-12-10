@@ -434,7 +434,8 @@ jobs:
         run: |
           # Keep in sync with ndkVersion in app/build.gradle.kts.
           yes | sdkmanager --licenses >/dev/null || true
-          sdkmanager --install "ndk;29.0.14206865" "platforms;android-37" >/dev/null
+          # API 37 ships as a minor-versioned platform: `android-37` is not a package name.
+          sdkmanager --install "ndk;29.0.14206865" "platforms;android-37.0" "platforms;android-37.1" >/dev/null
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-linux-android
@@ -484,6 +485,18 @@ jobs:
           out="dist/release/lightcraft-sync-${VERSION}-android-${ABI}.apk"
           install -Dm644 "$apk" "$out"
           sha256sum "$out"
+      - name: Check the release signer
+        if: steps.keystore.outputs.signed == 'true'
+        run: |
+          set -euo pipefail
+          apk=apps/lightcraft-android/android/app/build/outputs/apk/release/app-release.apk
+          apksigner="$(find "${ANDROID_SDK_ROOT:-$ANDROID_HOME}/build-tools" -name apksigner -type f | sort -V | tail -1)"
+          [ -x "$apksigner" ] || { echo "::error::no apksigner in the SDK"; exit 1; }
+          digest="$("$apksigner" verify --print-certs "$apk" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')"
+          echo "APK signer SHA-256: $digest"
+          # The release keystore's certificate; docs/releasing.md records it too.
+          [ "$digest" = "1428bb896e95d11449fd3388c34bf008f65abf094936d96b75de39a4fe2978df" ] || {
+            echo "::error::the APK is not signed by the release key (expected 1428bb89…78df)"; exit 1; }
       - name: Remove the keystore
         if: always()
         run: rm -f "${RUNNER_TEMP}/release.keystore"
