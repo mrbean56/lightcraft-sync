@@ -1,0 +1,18 @@
+# LightCraft Sync hub configuration. Read by systemd as an EnvironmentFile, so it is a list of
+# LCS_* key=value lines (no `export`, no shell). The unit already sets LCS_DATA and LCS_LISTEN;
+# anything here overrides them.
+#
+# The sync port. Keep it on the LAN, Tailscale or a tunnel; do not publish it on the internet
+# without the hub's public-certificate mode.
+LCS_LISTEN=0.0.0.0:7991
+
+# Name shown to clients and in `lightcraft-sync status`.
+LCS_NAME=lightcraft-sync
+
+# Store location. The packaged unit uses /var/lib/lightcraft-sync (StateDirectory=); change it only
+# if you also give lightcraft-sync write access to the new directory.
+#LCS_DATA=/var/lib/lightcraft-sync
+
+# Admin web UI (owned by the hub web UI piece; see docs/release-interfaces.md). Defaults to
+# 127.0.0.1:7990. Keep it on loopback or behind an authenticating reverse proxy.
+#LCS_ADMIN_LISTEN=127.0.0.1:7990
