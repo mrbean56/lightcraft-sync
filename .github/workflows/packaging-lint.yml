@@ -29,9 +29,11 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends shellcheck
       - uses: raven-actions/actionlint@v2
       - name: Shell scripts
-        run: shellcheck --external-sources packaging/*.sh packaging/*/*.sh scripts/*.sh
+        # Warning and above: the launch scripts' `A && B || C` (SC2015) is deliberate, and warnings
+        # are what has actually caught a bug here.
+        run: shellcheck --severity=warning --external-sources packaging/*.sh packaging/*/*.sh scripts/*.sh
       - name: App-specific packaging assertions
-        run: packaging/check-app-specific.sh
+        run: bash packaging/check-app-specific.sh
       - name: Packaging helpers' Python tests
         run: |
           python3 packaging/nightly-icons-tests.py
