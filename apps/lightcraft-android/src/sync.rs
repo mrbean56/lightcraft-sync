@@ -318,10 +318,37 @@ impl MobileSession {
     /// Pair with the hub's 6-digit PIN (on a background thread: this talks over the network) and
     /// remember the credentials. Returns the verification code both screens must show.
     pub(crate) fn pair_now(&self, host: &str, port: u16, pin: &str, expected_fp: Option<&str>) -> Result<String, MobileError> {
+        self.pair_trust_now(host, port, "", pin, lightcraft_sync_client::TrustMode::Pinned, expected_fp)
+    }
+
+    /// [`pair_now`](Self::pair_now) with an explicit trust mode: `WebPki` for a hub behind a
+    /// reverse proxy or tunnel (the certificate is the hostname's, checked against the public
+    /// roots), and the WebSocket path the proxy routes (empty for `/sync`).
+    pub(crate) fn pair_trust_now(
+        &self,
+        host: &str,
+        port: u16,
+        path: &str,
+        pin: &str,
+        trust: lightcraft_sync_client::TrustMode,
+        expected_fp: Option<&str>,
+    ) -> Result<String, MobileError> {
         let dir = self.library.clone().ok_or_else(|| MobileError::Library("the demo library is not saved, so it can't be synced".into()))?;
-        let (creds, code) = lightcraft_sync_client::pair_pin(host, port, pin, expected_fp).map_err(|e| MobileError::Library(e.to_string()))?;
+        let path = if path.trim().is_empty() { lightcraft_sync_proto::WS_PATH } else { path.trim() };
+        let (creds, code) =
+            lightcraft_sync_client::pair_pin_trust(host, port, path, pin, trust, expected_fp, None, Some(DeviceKind::Phone))
+                .map_err(|e| MobileError::Library(e.to_string()))?;
         credentials::save(&dir, &creds).map_err(MobileError::Library)?;
         Ok(code)
+    }
+
+    /// Pair from the hub's `lcsync://` link (typed or scanned on another screen): the link says
+    /// where the hub is, which WebSocket path it serves and what to trust there.
+    pub(crate) fn pair_link_now(&self, link: &str, name: &str) -> Result<(), MobileError> {
+        let dir = self.library.clone().ok_or_else(|| MobileError::Library("the demo library is not saved, so it can't be synced".into()))?;
+        let name = if name.trim().is_empty() { None } else { Some(name.trim().to_string()) };
+        let creds = lightcraft_sync_client::pair_qr_as(link, name, Some(DeviceKind::Phone)).map_err(|e| MobileError::Library(e.to_string()))?;
+        credentials::save(&dir, &creds).map_err(MobileError::Library)
     }
 
     /// Attach the engine and start the sync thread (idempotent: already running is fine).
@@ -1718,6 +1745,8 @@ mod tests {
         let creds = PairedCredentials {
             host: "127.0.0.1".into(),
             port: 1, // nothing listens there: connection refused, as a hub that is away
+            path: String::new(),
+            trust: lightcraft_sync_client::TrustMode::Pinned,
             fingerprint: "00".repeat(32),
             device: lightcraft_sync_proto::DeviceId("test-phone".into()),
             secret: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=".into(),

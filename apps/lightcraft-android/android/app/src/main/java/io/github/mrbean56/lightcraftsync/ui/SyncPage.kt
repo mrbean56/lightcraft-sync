@@ -48,6 +48,9 @@ fun SyncPage(vm: AppViewModel, onBack: () -> Unit) {
     var host by remember { mutableStateOf("") }
     var port by remember { mutableStateOf("7991") }
     var pin by remember { mutableStateOf("") }
+    var link by remember { mutableStateOf("") }
+    var publicCert by remember { mutableStateOf(false) }
+    var path by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var code by remember { mutableStateOf<String?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -72,7 +75,7 @@ fun SyncPage(vm: AppViewModel, onBack: () -> Unit) {
             }
             if (!s.paired) {
                 Text("This library is not paired with a hub yet.", color = Lc.text, fontFamily = Inter, fontSize = 15.sp)
-                Note("The hub on the desktop shows a 6-digit PIN; entering it pairs this device for good.")
+                Note("The hub on the desktop shows a 6-digit PIN; entering it pairs this device for good. A hub behind a reverse proxy or tunnel (Caddy, Traefik, Cloudflare, Tailscale) presents a public certificate instead: turn on Public certificate.")
                 Spacer(Modifier.height(12.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Field("Hub", host, Modifier.weight(2f)) { host = it }
@@ -80,6 +83,18 @@ fun SyncPage(vm: AppViewModel, onBack: () -> Unit) {
                 }
                 Spacer(Modifier.height(8.dp))
                 Field("6-digit PIN", pin, Modifier.fillMaxWidth(), KeyboardType.NumberPassword) { pin = it }
+                Spacer(Modifier.height(8.dp))
+                Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                    Switch(
+                        checked = publicCert,
+                        onCheckedChange = { publicCert = it },
+                        colors = SwitchDefaults.colors(checkedTrackColor = Lc.highlight, uncheckedTrackColor = Lc.divider),
+                    )
+                    Text("Public certificate (proxy or tunnel)", color = Lc.text, fontFamily = Inter, fontSize = 14.sp)
+                }
+                if (publicCert) {
+                    Field("WebSocket path (/sync)", path, Modifier.fillMaxWidth()) { path = it }
+                }
                 Spacer(Modifier.height(14.dp))
                 Button(
                     onClick = {
@@ -91,7 +106,7 @@ fun SyncPage(vm: AppViewModel, onBack: () -> Unit) {
                             if (p == null || p !in 1..65535) {
                                 error = "The port must be 1 to 65535"
                             } else {
-                                vm.syncPairPin(host.trim(), p, pin.trim())
+                                vm.syncPairPin(host.trim(), p, pin.trim(), if (publicCert) "webpki" else "pinned", path.trim())
                                     .onSuccess { code = it }
                                     .onFailure { error = it.message ?: it.toString() }
                             }
@@ -107,6 +122,23 @@ fun SyncPage(vm: AppViewModel, onBack: () -> Unit) {
                     Text("Verification code: $it", color = Lc.text, fontFamily = Inter, fontSize = 15.sp)
                     Note("The hub shows the same 8 hex digits: if it does not, someone is in the middle.")
                 }
+                Spacer(Modifier.height(20.dp))
+                Field("Pairing link (lcsync://…)", link, Modifier.fillMaxWidth()) { link = it }
+                Spacer(Modifier.height(8.dp))
+                TextButton(
+                    onClick = {
+                        busy = true
+                        error = null
+                        code = null
+                        scope.launch {
+                            vm.syncPairLink(link.trim())
+                                .onFailure { error = it.message ?: it.toString() }
+                            busy = false
+                            status = vm.syncStatusNow()
+                        }
+                    },
+                    enabled = !busy && link.trim().startsWith("lcsync://"),
+                ) { Text(if (busy) "Pairing…" else "Pair with link", color = Lc.highlight, fontFamily = Inter, fontSize = 15.sp) }
             } else {
                 Row1("Hub", s.hub)
                 Row1("Device", s.device)

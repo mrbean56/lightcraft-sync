@@ -796,6 +796,31 @@ impl MobileSession {
         self.pair_now(&host, port, &pin, expected_fp.as_deref())
     }
 
+    /// Pair with a hub that terminates TLS behind a proxy or tunnel. `trust` is `"pinned"` (the
+    /// hub's own certificate, the default) or `"webpki"` (the hostname's public certificate);
+    /// `path` is the WebSocket path the proxy routes, empty for `/sync`. Blocks: call it off the UI
+    /// thread.
+    #[allow(clippy::too_many_arguments)]
+    pub fn sync_pair_pin_trust(
+        &self,
+        host: String,
+        port: u16,
+        path: String,
+        pin: String,
+        trust: String,
+        expected_fp: Option<String>,
+    ) -> Result<String, MobileError> {
+        let trust = lightcraft_sync_client::TrustMode::parse(&trust).ok_or_else(|| MobileError::Library(format!("unknown trust mode {trust:?}")))?;
+        self.pair_trust_now(&host, port, &path, &pin, trust, expected_fp.as_deref())
+    }
+
+    /// Pair from the hub's `lcsync://` link (typed, or scanned on another screen): it carries the
+    /// trust mode, the WebSocket path and the one-time token. `name` is this phone in the hub's
+    /// device list. Blocks: call it off the UI thread.
+    pub fn sync_pair_link(&self, link: String, name: String) -> Result<(), MobileError> {
+        self.pair_link_now(&link.trim().to_string(), &name)
+    }
+
     /// Start (or resume) live sync on a background thread: attach the engine, connect to the hub,
     /// catch up. `files` is `previews` (the phone keeps the hub's previews) or `full` (every file:
     /// the host test). Does nothing when the library is not paired.
