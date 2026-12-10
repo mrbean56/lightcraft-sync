@@ -48,6 +48,8 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Private content gate
+        run: bash scripts/check-private.sh
       - id: v
         name: Resolve and check the version
         env:
@@ -133,6 +135,8 @@ jobs:
     name: Desktop (Windows x64)
     needs: prepare
     runs-on: windows-latest
+    # The signing secrets live in this environment (its protection rule must allow tags).
+    environment: release
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
@@ -175,6 +179,8 @@ jobs:
     name: Desktop (macOS universal)
     needs: prepare
     runs-on: macos-latest
+    # The Apple certificate and notarization secrets live in this environment.
+    environment: release
     timeout-minutes: 120
     env:
       MACOS_SIGN_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
@@ -389,6 +395,8 @@ jobs:
     name: Android (${{ matrix.abi }})
     needs: prepare
     runs-on: ubuntu-latest
+    # The release keystore secrets live in this environment.
+    environment: release
     timeout-minutes: 90
     strategy:
       fail-fast: false

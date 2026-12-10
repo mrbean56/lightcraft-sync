@@ -71,7 +71,9 @@ those steps with a notice until then. The exact contracts are in
 ## Required secrets
 
 Set these in the repository's **release** environment (Settings ▸ Environments ▸ release) or as
-repository secrets.
+repository secrets. The Windows, macOS and Android jobs declare `environment: release`, so a
+protection rule on that environment must allow tag refs (`v*`) — and if it requires reviewers, a dry
+run waits for that approval too.
 
 | Secret | Needed for | Without it |
 | --- | --- | --- |
