@@ -1,0 +1,37 @@
+# LightCraft Sync hub — TrueNAS SCALE custom app (compose YAML).
+#
+# Apps -> Discover -> Custom App (or "Install via YAML" on 24.10+), paste this file. Replace
+# /mnt/tank/apps/lightcraft-sync with your pool/dataset path: TrueNAS requires absolute host paths.
+# Keep the dataset itself (not the app) in the periodic snapshot task — /data is the library replica.
+#
+# Pair a device from the TrueNAS shell:
+#   sudo docker exec -it lightcraft-sync lightcraft-sync pair qr --data /data --host 203.0.113.10
+#
+# Ports: 7991 is the TLS WebSocket clients connect to; 7992 is the admin UI. Do not publish 7992
+# outside the LAN — see docs/reverse-proxy.md.
+
+services:
+  lightcraft-sync:
+    image: ghcr.io/mrbean56/lightcraft-sync:0.22.0-sync.1
+    container_name: lightcraft-sync
+    restart: unless-stopped
+    ports:
+      - "7991:7991/tcp"
+      - "7992:7992/tcp"
+    environment:
+      LCS_DATA_DIR: /data
+      LCS_LISTEN: 0.0.0.0:7991
+      LCS_ADMIN_LISTEN: 0.0.0.0:7992
+      LCS_NAME: lightcraft-sync
+      # Match the dataset owner (Apps run as root by default in TrueNAS; set 0/0 if unsure).
+      LCS_PUID: "1000"
+      LCS_PGID: "1000"
+      LCS_UMASK: "0077"
+    volumes:
+      - /mnt/tank/apps/lightcraft-sync:/data
+    healthcheck:
+      test: ["CMD", "lightcraft-sync", "status", "--data", "/data"]
+      interval: 60s
+      timeout: 10s
+      start_period: 15s
+      retries: 3

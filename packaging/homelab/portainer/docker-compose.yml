@@ -1,0 +1,38 @@
+# LightCraft Sync hub — Portainer stack / Dockge compose file.
+#
+# Portainer: Stacks -> Add stack -> Web editor, paste this file, deploy.
+# Dockge:    Compose -> New stack, paste this file, deploy.
+#
+# Edit nothing to try it: defaults listen on 7991 (sync) and 7992 (admin UI, LAN only) and keep the
+# library in ./lightcraft-sync-data next to the stack. Pair a device from inside the container:
+#
+#   docker exec -it lightcraft-sync lightcraft-sync pair qr --data /data --host 203.0.113.10
+#
+# (--host is the address or name devices use, e.g. the reverse-proxy name; see docs/reverse-proxy.md.)
+
+services:
+  lightcraft-sync:
+    image: ghcr.io/mrbean56/lightcraft-sync:${LCS_VERSION:-0.22.0-sync.1}
+    container_name: lightcraft-sync
+    restart: unless-stopped
+    ports:
+      - "${LCS_SYNC_PORT:-7991}:7991/tcp"
+      - "${LCS_ADMIN_PORT:-7992}:7992/tcp"
+    environment:
+      LCS_DATA_DIR: /data
+      LCS_LISTEN: 0.0.0.0:7991
+      LCS_ADMIN_LISTEN: 0.0.0.0:7992
+      LCS_NAME: ${LCS_NAME:-lightcraft-sync}
+      LCS_PUID: ${LCS_PUID:-1000}
+      LCS_PGID: ${LCS_PGID:-1000}
+      LCS_UMASK: "0077"
+    volumes:
+      - ${LCS_DATA:-./lightcraft-sync-data}:/data
+    # The hub fsyncs every record batch, so an abrupt stop loses nothing; records, the snapshot and
+    # the file store in /data are the library replica and belong in your backups.
+    healthcheck:
+      test: ["CMD", "lightcraft-sync", "status", "--data", "/data"]
+      interval: 60s
+      timeout: 10s
+      start_period: 15s
+      retries: 3

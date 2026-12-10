@@ -1,0 +1,33 @@
+<?xml version="1.0"?>
+<Container version="2">
+  <Name>lightcraft-sync</Name>
+  <Repository>ghcr.io/mrbean56/lightcraft-sync:0.22.0-sync.1</Repository>
+  <Registry>https://github.com/mrbean56/lightcraft-sync/pkgs/container/lightcraft-sync</Registry>
+  <Network>bridge</Network>
+  <MyIP/>
+  <Shell>sh</Shell>
+  <Privileged>false</Privileged>
+  <Support>https://github.com/mrbean56/lightcraft-sync/issues</Support>
+  <Project>https://github.com/mrbean56/lightcraft-sync</Project>
+  <Overview>LightCraft Sync hub. One library shared by desktop, phone and read-only replicas: the hub holds the record log, the latest snapshot, a content-addressed copy of every original and preview, and the paired devices. Pair a device with the QR code or a 6-digit PIN (SPAKE2). The hub speaks TLS with its own certificate and clients pin it, so do not put this port on the public internet without reading docs/reverse-proxy.md. The admin UI port is for the LAN only.</Overview>
+  <Category>MediaApp:Photos Productivity:Tools:</Category>
+  <WebUI>http://[IP]:[PORT:7992]/</WebUI>
+  <TemplateURL>https://raw.githubusercontent.com/mrbean56/lightcraft-sync/main/packaging/homelab/unraid/lightcraft-sync.xml</TemplateURL>
+  <Icon>https://raw.githubusercontent.com/mrbean56/lightcraft-sync/main/assets/app-icon/lightcraft-1024.png</Icon>
+  <ExtraParams>--restart=unless-stopped</ExtraParams>
+  <PostArgs/>
+  <CPUset/>
+  <DateInstalled/>
+  <DonateText/>
+  <DonateLink/>
+  <Requires/>
+  <Config Name="Sync port (TLS WebSocket)" Target="7991" Default="7991" Mode="tcp" Description="Hub port. Desktop and phone connect here; TLS with the hub certificate, clients pin it." Type="Port" Display="always" Required="true" Mask="false">7991</Config>
+  <Config Name="Admin UI port (LAN only)" Target="7992" Default="7992" Mode="tcp" Description="Admin web UI and API. Keep it on the LAN (or behind the LAN-only reverse-proxy block); do not publish it." Type="Port" Display="always" Required="true" Mask="false">7992</Config>
+  <Config Name="Data" Target="/data" Default="/mnt/user/appdata/lightcraft-sync" Mode="rw" Description="Hub data: certificate and key, paired devices, record log, snapshot, files. This is the library replica: include it in your backups." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/lightcraft-sync</Config>
+  <Config Name="LCS_NAME" Target="LCS_NAME" Default="lightcraft-sync" Mode="" Description="Hub name shown on devices and in the admin UI." Type="Variable" Display="advanced" Required="false" Mask="false">lightcraft-sync</Config>
+  <Config Name="LCS_LISTEN" Target="LCS_LISTEN" Default="0.0.0.0:7991" Mode="" Description="Listen address inside the container. Leave it alone unless you know why." Type="Variable" Display="advanced" Required="false" Mask="false">0.0.0.0:7991</Config>
+  <Config Name="LCS_ADMIN_LISTEN" Target="LCS_ADMIN_LISTEN" Default="0.0.0.0:7992" Mode="" Description="Admin UI listen address inside the container. The published port decides who can reach it." Type="Variable" Display="advanced" Required="false" Mask="false">0.0.0.0:7992</Config>
+  <Config Name="LCS_PUID" Target="LCS_PUID" Default="99" Mode="" Description="Owner uid of the files the hub writes. Unraid's nobody is 99." Type="Variable" Display="advanced" Required="false" Mask="false">99</Config>
+  <Config Name="LCS_PGID" Target="LCS_PGID" Default="100" Mode="" Description="Owner gid of the files the hub writes. Unraid's users group is 100." Type="Variable" Display="advanced" Required="false" Mask="false">100</Config>
+  <Config Name="LCS_UMASK" Target="LCS_UMASK" Default="0077" Mode="" Description="umask for created files. 0077 keeps the data directory private to its owner." Type="Variable" Display="advanced" Required="false" Mask="false">0077</Config>
+</Container>
