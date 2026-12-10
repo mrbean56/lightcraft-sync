@@ -21,7 +21,7 @@ lease and the file store are not reimplemented — only the UI is.
 
 The sync calls are the Android ones, in the same order: `syncStart(name, "previews")` on open and
 after pairing, `syncSetForeground`, `syncSetUnmetered` from `NWPathMonitor`, `syncNudge` when the
-network returns, `syncStop` on background. `sync_request_edit` → `syncRequestEdit`.
+network returns, `syncStop` on background. Request Edit → `syncRequestEdit`.
 
 ## Where the preview differs from Android
 

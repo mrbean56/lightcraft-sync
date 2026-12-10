@@ -29,6 +29,8 @@ final class AppModel: ObservableObject {
     private let network = NetworkMonitor()
     private var pollTask: Task<Void, Never>?
     private var toastTask: Task<Void, Never>?
+    /// The last sync position the grid was refreshed at.
+    private var lastPosition: UInt64?
 
     /// The phone's model, the name other devices see ("iPhone"), as on Android.
     static var deviceName: String {
@@ -178,6 +180,11 @@ final class AppModel: ObservableObject {
         let set = await engine.query { $0.syncSettings() }
         settings = set
         pinPrompt = set.pinPrompt
+        // the hub's records landed (catch-up, another device's edit): the grid's photos changed
+        if s.position != lastPosition {
+            lastPosition = s.position
+            await refreshPhotos()
+        }
     }
 
     private func resumeSync() async {
