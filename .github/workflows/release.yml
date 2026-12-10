@@ -549,6 +549,20 @@ jobs:
         with:
           path: artifacts
           merge-multiple: true
+      - name: Refuse to touch a published release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          # No release for the tag (404) is fine; an existing draft is updated; a published one is
+          # never overwritten — bump the version and tag again instead.
+          if draft="$(gh release view "$TAG" --json isDraft --jq .isDraft 2>/dev/null)"; then
+            if [ "$draft" != true ]; then
+              echo "::error::release $TAG is already published; bump the version instead of re-tagging"
+              exit 1
+            fi
+          fi
       - name: Checksums
         run: |
           set -euo pipefail
