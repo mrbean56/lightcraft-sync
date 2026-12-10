@@ -87,12 +87,14 @@ try {
   foreach ($row in (Read-Rows $database 'SELECT `Directory`, `Directory_Parent`, `DefaultDir` FROM `Directory`' 3)) {
     $directories[$row[0]] = @($row[1], $row[2])
   }
-  if ($directories['INSTALLFOLDER'][0] -ne 'ProgramFiles6432Folder' -or
-      $directories['INSTALLFOLDER'][1] -ne $policy.name) { throw "Expected the app under $($policy.name) in Program Files." }
-  $programs = $directories['INSTALLFOLDER'][0]
-  if ($programs -eq 'ProgramFiles6432Folder') { $programs = $directories[$programs][0] }
-  if ($programs -notin 'ProgramFilesFolder', 'ProgramFiles64Folder') {
+  # WiX binds ProgramFiles6432Folder to ProgramFilesFolder (x86) or ProgramFiles64Folder, and the
+  # DefaultDir column may carry a generated 8.3 short name before the long one.
+  $parent = $directories['INSTALLFOLDER'][0]
+  if ($parent -notin 'ProgramFiles6432Folder', 'ProgramFilesFolder', 'ProgramFiles64Folder') {
     throw 'Use Windows Installer native folder redirection, not a hard-coded profile path.'
+  }
+  if (($directories['INSTALLFOLDER'][1] -split '\|')[-1] -ne $policy.name) {
+    throw "Expected the app under $($policy.name) in Program Files."
   }
   $guards = @(Read-Rows $database 'SELECT `Condition`, `Description` FROM `LaunchCondition`' 2 |
     Where-Object { $_[0] -match 'CRAFT_(USER|MACHINE)_DIR' })
