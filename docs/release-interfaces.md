@@ -14,7 +14,7 @@ Piece: trust mode for reverse proxies and tunnels (branch `phase2/public-cert`).
 
 | Flag | Values | Default | Meaning |
 |---|---|---|---|
-| `--tls` | `self-signed`, `none` | `self-signed` | `none` serves plain WebSocket (no TLS) for a proxy that terminates TLS in front. The hub still creates `hub-cert.pem`/`hub-key.pem`: they are its identity for pairing. |
+| `--tls` | `self-signed`, `none` (also accepted: `none-behind-proxy`) | `self-signed` | `none` serves plain WebSocket (no TLS) for a proxy that terminates TLS in front. The hub still creates `hub-cert.pem`/`hub-key.pem`: they are its identity for pairing. |
 | `--ws-path` | a path starting with `/` | `/sync` | The one WebSocket path the hub accepts. Any other path is refused with HTTP 404 at the upgrade. |
 | `--pair-trust` | `pinned`, `webpki` | `pinned` | What `pair qr` links tell devices to check: the hub's own certificate (pinned) or the hostname's public certificate (webpki). |
 

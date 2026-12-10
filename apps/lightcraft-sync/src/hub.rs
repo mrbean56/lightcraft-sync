@@ -67,7 +67,7 @@ impl TlsMode {
     pub fn parse(s: &str) -> Option<TlsMode> {
         match s {
             "self-signed" | "selfsigned" | "tls" => Some(TlsMode::SelfSigned),
-            "none" | "plain" | "off" => Some(TlsMode::None),
+            "none" | "none-behind-proxy" | "plain" | "off" => Some(TlsMode::None),
             _ => None,
         }
     }
