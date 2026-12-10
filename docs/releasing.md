@@ -52,21 +52,20 @@ fails on purpose — bump the version instead of overwriting a published release
 | `desktop-linux` | ubuntu-22.04 | `lightcraft-<version>-linux-x86_64.{AppImage,AppImage.zsync,deb,rpm}` and `.tar.gz` |
 | `desktop-windows` | windows-latest | `lightcraft-<version>-windows-x64.msi` and `-portable.zip` |
 | `desktop-macos` | macos-latest | `lightcraft-<version>-macos-universal.dmg` and `lightcraft-cli-<version>-macos-universal.zip` |
-| `hub-binaries` | ubuntu-latest | `lightcraft-sync-<version>-linux-{x86_64,aarch64}-musl` and their `.tar.gz` (static, no libc) |
-| `hub-packages` | ubuntu-latest | `.deb` and `.rpm` for both architectures (from `packaging/hub/package.sh`) |
+| `hub-binaries` | ubuntu-latest | `lightcraft-sync-<version>-linux-{amd64,arm64}-musl` and their `.tar.gz` (static, no libc) |
+| `hub-packages` | ubuntu-latest | `.deb` and `.rpm` for both architectures (from `packaging/native/build-packages.sh`) |
 | `hub-docker` | ubuntu-latest | `ghcr.io/<owner>/lightcraft-sync:<version>` and, for a stable version, `:latest` (linux/amd64 + linux/arm64) |
 | `android` | ubuntu-latest | `lightcraft-sync-<version>-android-arm64-v8a.apk` |
-| `ios` | macos-latest | `*.ipa` from `apps/lightcraft-ios/scripts/build-ipa.sh`, skipped while that app is absent |
+| `ios` | macos-latest | `*.ipa` from `apps/lightcraft-ios/scripts/build-ipa.sh` (preview, unsigned) |
 
 The desktop, hub and Android jobs use the repository's own packaging scripts
 (`packaging/linux/package.sh`, `packaging/windows/package.ps1`, `packaging/macos/package.sh`); they
 fetch the pinned [craft-fonts](https://github.com/storytold/craft-fonts) checkout themselves
 (`CRAFT_FONTS_REQUIRED=1`, so a bad pin fails the build instead of shipping tofu).
 
-The hub's `.deb`/`.rpm` and the Docker image depend on the native-packaging piece: the workflow calls
-`packaging/hub/package.sh <dir>` and builds `packaging/hub/Dockerfile` when they exist, and skips
-those steps with a notice until then. The exact contracts are in
-[release-interfaces.md](release-interfaces.md).
+The hub's `.deb`/`.rpm` are made by `packaging/native/build-packages.sh` from the static musl
+binaries (`BINARY=`), and the image is `packaging/docker/Dockerfile`. Every hub setting, port and
+file layout is in [configuration.md](configuration.md).
 
 ## Required secrets
 

@@ -828,7 +828,6 @@ impl MobileSession {
     pub fn sync_pair_qr(&self, url: String, device_name: String) -> Result<(), MobileError> {
         self.pair_link_now(url.trim(), &device_name)
     }
-    }
 
     /// Start (or resume) live sync on a background thread: attach the engine, connect to the hub,
     /// catch up. `files` is `previews` (the phone keeps the hub's previews) or `full` (every file:

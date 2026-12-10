@@ -19,7 +19,7 @@ Requires=tailscaled.service
 Type=oneshot
 RemainAfterExit=yes
 ExecStart=/usr/bin/tailscale serve --bg --https=443 https+insecure://127.0.0.1:7991
-ExecStart=/usr/bin/tailscale serve --bg --https=8443 http://127.0.0.1:7992
+ExecStart=/usr/bin/tailscale serve --bg --https=8443 http://127.0.0.1:7990
 # TCP passthrough alternative, keeps end-to-end TLS and pinning (no Funnel):
 #ExecStart=/usr/bin/tailscale serve --bg --tcp=7991 tcp://127.0.0.1:7991
 ExecStop=/usr/bin/tailscale serve --https=443 off

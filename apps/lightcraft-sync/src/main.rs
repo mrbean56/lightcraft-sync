@@ -287,7 +287,8 @@ fn env_truthy(name: &str) -> bool {
 async fn serve(args: &[String]) -> Result<(), String> {
     let flags = parse(args)?;
     let data = flags.data_dir()?;
-    let mut config = Config { listen: flags.listen_addr()?, name: flags.hub_name(), tls: flags.tls_mode()?, ws_path: flags.ws_path(), ..Config::default() };
+    let mut config =
+        Config { listen: flags.listen_addr()?, name: flags.hub_name(), tls: flags.tls_mode()?, ws_path: flags.ws_path(), ..Config::default() };
     config.pair_trust = flags.trust_mode()?;
     apply_admin(&mut config, &flags)?;
     if let Some(public_url) = flags.public_url.or_else(|| env("LCS_PUBLIC_URL")) {

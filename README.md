@@ -5,8 +5,8 @@ non-destructive photo library and raw developer, that adds **live, multi-device 
 shared by a desktop, a phone and any number of read-only replicas, through a small hub you run
 yourself.
 
-Version: `0.22.0-sync.1` (pre-release). The repository is private while the first release is
-prepared; nothing here is an ArtCraft product.
+Version: `0.22.0-sync.1` (pre-release). Nothing here is an ArtCraft product; see
+[Credits](#credits) and [docs/release-notes/0.22.0-sync.1.md](docs/release-notes/0.22.0-sync.1.md).
 
 ## What it does
 
@@ -35,6 +35,7 @@ apps/
   lightcraft-cli/      headless CLI and control API
   lightcraft-sync/     the sync hub
   lightcraft-android/  Android app + its Rust/UniFFI library
+  lightcraft-ios/      iPhone app (SwiftUI preview over the same library)
   lightcraft-web/      browser build of the editor
 crates/                the shared engine, catalog, pipeline, sync client and protocol
 packaging/             desktop installers and packages
@@ -43,7 +44,8 @@ scripts/               repository checks (see scripts/check-private.sh)
 .github/workflows/     CI
 ```
 
-An iOS app (SwiftUI over the same Rust core, via UniFFI) is planned for a later phase.
+The iPhone app is a preview: it shares the Rust library through UniFFI with Android, but it has not
+been run on a device yet (see [docs/ios-preview.md](docs/ios-preview.md)).
 
 ## Build
 
@@ -81,7 +83,12 @@ cargo test -p lightcraft-sync              # hub unit + integration tests
 
 ## Install
 
-> These sections are stubs for the first release; the packaging work fills them in.
+Every hub setting, port and file is in **[docs/configuration.md](docs/configuration.md)**; the
+guides are [docs/install-hub.md](docs/install-hub.md) (Docker, packages, static binary),
+[docs/tunnels.md](docs/tunnels.md) (Tailscale, Cloudflare Tunnel),
+[docs/reverse-proxy.md](docs/reverse-proxy.md) (nginx, Caddy, Traefik) and
+[docs/install-ios.md](docs/install-ios.md) (iPhone, sideloaded). Release artifacts are built by
+[docs/releasing.md](docs/releasing.md).
 
 ### Hub — native binary
 
@@ -94,10 +101,10 @@ sudo install -m 0644 apps/lightcraft-sync/lightcraft-sync.service /etc/systemd/s
 sudo systemctl daemon-reload && sudo systemctl enable --now lightcraft-sync
 ```
 
-The unit sets `LCS_DATA=/var/lib/lightcraft-sync` and listens on `0.0.0.0:7991`; override either in
-`/etc/lightcraft-sync/config`. A static musl build is available too:
-`packaging/native/build-static.sh`. The full guide, including pairing and backups, is
-[docs/install-hub.md](docs/install-hub.md).
+The unit sets `LCS_DATA=/var/lib/lightcraft-sync` and listens on `0.0.0.0:7991`; override any
+`LCS_*` setting in `/etc/lightcraft-sync/config` ([docs/configuration.md](docs/configuration.md)).
+A static musl build is available too: `packaging/native/build-static.sh`. The full guide, including
+pairing and backups, is [docs/install-hub.md](docs/install-hub.md).
 
 ### Hub — Docker
 
@@ -110,8 +117,9 @@ docker run -d --name lightcraft-sync --restart unless-stopped \
 ```
 
 The image is multi-arch (amd64/arm64), runs the hub as a non-root user, stores everything in
-`/data`, and has a `lightcraft-sync health` healthcheck. A compose example and `.env.example` are in
-`packaging/docker/`.
+`/data`, and has a `lightcraft-sync health` healthcheck. The admin UI is on
+`127.0.0.1:7990`. A compose example and `.env.example` are in `packaging/docker/`; the homelab
+templates (Unraid, TrueNAS, Portainer, a Proxmox LXC installer) are in `packaging/homelab/`.
 
 ### Hub — native packages
 
@@ -126,17 +134,23 @@ system user, `/etc/lightcraft-sync/config` and the data directory
 
 ### Desktop
 
-```sh
-# TODO: Windows installer, macOS .dmg and Linux packages (Phase 2)
-```
+The release workflow builds a Windows MSI and portable ZIP, a macOS universal `.dmg` (unsigned), and
+a Linux AppImage, `.deb`, `.rpm` and tarball; they are attached to the GitHub release. Development
+builds run from `cargo build --release -p lightcraft`.
 
-Development builds run from `cargo build --release -p lightcraft`.
+macOS builds are not notarised: open the `.dmg` and allow the app in System Settings ▸
+Privacy & Security on first launch.
 
 ### Android
 
-```sh
-# TODO: release APK download (Phase 2); debug builds as in "Build" above
-```
+The release workflow builds a signed arm64 APK (`lightcraft-sync-<version>-android-arm64-v8a.apk`)
+attached to the GitHub release; `adb install` it, or open it on the phone. Debug builds are in
+"Build" above.
+
+### iPhone
+
+There is no App Store or TestFlight build. The iPhone app is a preview built and signed on a Mac,
+then sideloaded with AltStore or Sideloadly: [docs/install-ios.md](docs/install-ios.md).
 
 ## Credits
 

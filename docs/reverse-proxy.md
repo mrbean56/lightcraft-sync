@@ -20,9 +20,9 @@ start and in `lightcraft-sync status`). Two workable topologies:
 | | A. Proxy terminates TLS | B. Proxy passes TLS through (default) |
 |---|---|---|
 | Public certificate | the proxy's (Let's Encrypt etc.) | the hub's self-signed one, unchanged |
-| Hub setting | `serve --tls none` on a loopback or private address, plus `--pair-trust webpki` when pairing | nothing; TLS and pinning as shipped |
+| Hub setting | `serve --tls none --pair-trust webpki` on a loopback or private address (optionally `--public-url`) | nothing; TLS and pinning as shipped |
 | Proxy layer | HTTP: upgrade headers, timeouts, body size | TCP: SNI routing, no HTTP knowledge |
-| Pairing | `pair qr --host <name> --port 443 --pair-trust webpki`, or `pair pin` | `pair pin`, or `pair qr --host <name>` |
+| Pairing | `pair qr --host <name> --port 443` (or none: `--public-url` supplies both), or `pair pin` | `pair pin`, or `pair qr --host <name>` |
 | Admin UI | HTTP proxy to 7990, separate LAN-only vhost | same, and nothing else changes |
 
 Mode B keeps pinning end to end, so the fingerprint on the hub and in the app still match. Mode A is
@@ -247,13 +247,15 @@ The admin UI is a separate HTTP vhost in both modes; it has no pinning to preser
 ## Pairing with a public name
 
 The QR pairing URL is `lcsync://HOST:PORT/pair?…`. `--host` sets the name and `--port` the port in
-that URL, so a proxy on 443 gets a URL that works from outside; `--pair-trust webpki` (mode A) makes
-the device check the proxy's public certificate instead of pinning the hub's.
+that URL, so a proxy on 443 gets a URL that works from outside. In mode A the hub runs with
+`--pair-trust webpki`, so the link carries `trust=webpki` and the device checks the proxy's public
+certificate instead of pinning the hub's; `--public-url https://sync.example.com` supplies the host
+and port for every `pair qr` and for the admin UI's pairing page.
 
 ```sh
-# Mode A, behind the proxy on 443
+# Mode A, behind the proxy on 443 (the hub has --pair-trust webpki set)
 lightcraft-sync pair qr --data /var/lib/lightcraft-sync \
-    --host sync.example.com --port 443 --pair-trust webpki
+    --host sync.example.com --port 443
 
 # Either mode, no URL at all: the device connects to the name and port the user types
 lightcraft-sync pair pin --data /var/lib/lightcraft-sync
@@ -261,7 +263,8 @@ lightcraft-sync pair pin --data /var/lib/lightcraft-sync
 
 In a container the commands run inside it:
 `docker exec -it lightcraft-sync lightcraft-sync pair pin --data /data`.
-Without `--host` the hub guesses its LAN address, which is right only for LAN-only setups.
+Without `--host` the hub uses its `LCS_PUBLIC_URL` when one is set, and otherwise guesses its LAN
+address (right only for LAN-only setups).
 
 ## Checking it works
 

@@ -4,6 +4,7 @@
 #   docker compose -f packaging/docker/docker-compose.yml up -d
 #
 # The data volume holds the whole library replica and every device secret. Back it up.
+# Every hub setting is an LCS_* variable in docs/configuration.md.
 services:
   lightcraft-sync:
     image: ghcr.io/mrbean56/lightcraft-sync:${LCS_TAG:-0.22.0-sync.1}
@@ -14,15 +15,19 @@ services:
       - no-new-privileges:true
     ports:
       # Sync protocol: expose on the LAN or a tunnel only, never a public web port without the
-      # hub's public-certificate mode (docs/release-interfaces.md).
+      # hub's public-certificate trust mode (docs/configuration.md).
       - "${LCS_PORT:-7991}:7991"
       # Admin web UI: keep it on the host's loopback unless a reverse proxy with authentication
-      # sits in front (that piece owns LCS_ADMIN_LISTEN / LCS_ADMIN_TOKEN).
+      # sits in front.
       - "127.0.0.1:${LCS_ADMIN_PORT:-7990}:7990"
     environment:
       LCS_DATA: /data
       LCS_LISTEN: 0.0.0.0:7991
       LCS_NAME: ${LCS_NAME:-lightcraft-sync}
+      # Bind all interfaces inside the container, or the published 7990 reaches nothing.
+      LCS_ADMIN_LISTEN: 0.0.0.0:7990
+      # Behind a TLS-terminating proxy or tunnel (docs/reverse-proxy.md, docs/tunnels.md):
+      # command: ["serve", "--tls", "none", "--pair-trust", "webpki", "--public-url", "https://sync.example.com"]
       PUID: ${PUID:-1000}
       PGID: ${PGID:-1000}
     volumes:

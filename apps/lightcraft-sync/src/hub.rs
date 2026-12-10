@@ -1454,11 +1454,20 @@ impl HubState {
     /// the device should reach the hub; the link carries what it must trust there.
     fn admin_pair_qr(&mut self, host: &str, port: Option<u64>) -> Value {
         // An empty host means "the address this hub advertises": the tunnel's public host when one
-        // is configured, the loopback address otherwise (the CLI fills in the LAN guess).
-        let (host, port) = match (host.is_empty(), &self.cfg.public_url) {
-            (false, _) => (host.to_string(), port.unwrap_or(self.cfg.listen.port() as u64)),
-            (true, Some((public_host, public_port))) => (public_host.clone(), port.unwrap_or(*public_port as u64)),
-            (true, None) => ("127.0.0.1".to_string(), port.unwrap_or(self.cfg.listen.port() as u64)),
+        // is configured, the loopback address otherwise (the CLI fills in the LAN guess). Without a
+        // port, the public port applies to the public host — the admin UI knows only the Host the
+        // proxy forwarded, which usually carries no port.
+        let host = match (host.is_empty(), &self.cfg.public_url) {
+            (false, _) => host.to_string(),
+            (true, Some((public_host, _))) => public_host.clone(),
+            (true, None) => "127.0.0.1".to_string(),
+        };
+        let port = match port {
+            Some(port) => port,
+            None => match &self.cfg.public_url {
+                Some((public_host, public_port)) if *public_host == host => u64::from(*public_port),
+                _ => u64::from(self.cfg.listen.port()),
+            },
         };
         match pairing::token() {
             Ok(token) => {

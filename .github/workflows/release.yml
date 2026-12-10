@@ -248,9 +248,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - arch: x86_64
+          # The asset name's arch is the packaging one (amd64/arm64), as
+          # packaging/native/build-static.sh writes it.
+          - arch: amd64
             target: x86_64-unknown-linux-musl
-          - arch: aarch64
+          - arch: arm64
             target: aarch64-unknown-linux-musl
     steps:
       - uses: actions/checkout@v7
@@ -282,7 +284,7 @@ jobs:
           out="lightcraft-sync-${VERSION}-linux-${ARCH}-musl"
           install -Dm755 "$bin" "dist/release/$out"
           tar -C dist/release -czf "dist/release/$out.tar.gz" "$out"
-          if [ "$ARCH" = x86_64 ]; then "dist/release/$out" --version; fi
+          if [ "$ARCH" = amd64 ]; then "dist/release/$out" --version; fi
       - uses: actions/upload-artifact@v7
         with:
           name: hub-${{ matrix.arch }}
@@ -292,8 +294,8 @@ jobs:
           # A re-run of the job replaces the previous attempt's artifact instead of failing.
           overwrite: true
 
-  # Hub — .deb and .rpm, built by the native-packaging piece from the static binaries above. The
-  # call is skipped (green) until packaging/hub/package.sh exists; see docs/release-interfaces.md.
+  # Hub — .deb and .rpm from the static binaries above, by packaging/native/build-packages.sh.
+  # That script packages a binary it is handed (`BINARY=`), so no second cargo build runs here.
   hub-packages:
     name: Hub (.deb/.rpm)
     needs: [prepare, hub-binaries]
@@ -303,29 +305,34 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - name: Check for the packaging script
-        id: script
+      - name: Install nfpm
+        env:
+          NFPM_VERSION: "2.47.0"
         run: |
-          if [ -x packaging/hub/package.sh ]; then
-            echo "exists=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "::notice::packaging/hub/package.sh is missing; skipping .deb/.rpm"
-            echo "exists=false" >> "$GITHUB_OUTPUT"
-          fi
+          curl --proto '=https' -fsSL \
+            "https://github.com/goreleaser/nfpm/releases/download/v${NFPM_VERSION}/nfpm_${NFPM_VERSION}_Linux_x86_64.tar.gz" \
+            | sudo tar -xz -C /usr/local/bin nfpm
+          nfpm --version
       - uses: actions/download-artifact@v8
-        if: steps.script.outputs.exists == 'true'
         with:
           pattern: hub-*
           path: dist/release
           merge-multiple: true
       - name: Package
-        if: steps.script.outputs.exists == 'true'
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
-          DIST: dist/release
-        run: packaging/hub/package.sh dist/release
+        run: |
+          set -euo pipefail
+          for arch in amd64 arm64; do
+            case "$arch" in
+              amd64) target=x86_64-unknown-linux-musl ;;
+              *) target=aarch64-unknown-linux-musl ;;
+            esac
+            install -Dm755 "dist/release/lightcraft-sync-${VERSION}-linux-${arch}-musl" dist/native/lightcraft-sync
+            TARGET="$target" BINARY="dist/native/lightcraft-sync" packaging/native/build-packages.sh all
+          done
+          ls -l dist/release
       - uses: actions/upload-artifact@v7
-        if: steps.script.outputs.exists == 'true'
         with:
           name: hub-packages
           path: dist/release/*.deb
@@ -334,7 +341,6 @@ jobs:
           # A re-run of the job replaces the previous attempt's artifact instead of failing.
           overwrite: true
       - uses: actions/upload-artifact@v7
-        if: steps.script.outputs.exists == 'true'
         with:
           name: hub-rpm
           path: dist/release/*.rpm
@@ -343,8 +349,8 @@ jobs:
           # A re-run of the job replaces the previous attempt's artifact instead of failing.
           overwrite: true
 
-  # Hub — multi-arch image on GHCR. Both architectures come from the Dockerfile's own cross build
-  # (TARGETARCH), so QEMU has to be set up. Skipped until packaging/hub/Dockerfile exists.
+  # Hub — multi-arch image on GHCR from packaging/docker/Dockerfile. The builder stage runs on the
+  # target platform (buildx + QEMU), so the C in ring gets a native toolchain.
   hub-docker:
     name: Hub (container image)
     needs: prepare
@@ -359,10 +365,10 @@ jobs:
           persist-credentials: false
       - id: dockerfile
         run: |
-          if [ -f packaging/hub/Dockerfile ]; then
+          if [ -f packaging/docker/Dockerfile ]; then
             echo "exists=true" >> "$GITHUB_OUTPUT"
           else
-            echo "::notice::packaging/hub/Dockerfile is missing; skipping the image"
+            echo "::notice::packaging/docker/Dockerfile is missing; skipping the image"
             echo "exists=false" >> "$GITHUB_OUTPUT"
           fi
       - id: owner
@@ -390,7 +396,7 @@ jobs:
         if: steps.dockerfile.outputs.exists == 'true'
         with:
           context: .
-          file: packaging/hub/Dockerfile
+          file: packaging/docker/Dockerfile
           platforms: linux/amd64,linux/arm64
           # A dispatch on a branch is a dry run: build both architectures, publish nothing.
           push: ${{ github.ref_type == 'tag' }}
@@ -490,9 +496,8 @@ jobs:
           # A re-run of the job replaces the previous attempt's artifact instead of failing.
           overwrite: true
 
-  # iOS — unsigned .ipa from apps/lightcraft-ios (the iOS piece, when it lands). The contract is
-  # documented in docs/release-interfaces.md: the script writes *.ipa into the directory it is
-  # given. Skipped (green) while the app does not exist.
+  # iOS — unsigned .ipa from apps/lightcraft-ios (a preview: docs/ios-preview.md). The script
+  # writes *.ipa into the directory it is given. Skipped (green) if it is ever removed.
   ios:
     name: iOS (unsigned .ipa)
     needs: prepare
@@ -513,7 +518,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         if: steps.app.outputs.exists == 'true'
         with:
-          targets: aarch64-apple-ios
+          targets: aarch64-apple-ios,aarch64-apple-ios-sim,x86_64-apple-ios
       - uses: Swatinem/rust-cache@v2
         if: steps.app.outputs.exists == 'true'
         with:

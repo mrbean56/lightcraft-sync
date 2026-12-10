@@ -45,10 +45,12 @@ RUN chmod 0755 /usr/local/bin/lightcraft-sync /usr/local/bin/docker-entrypoint
 
 ENV LCS_DATA=/data \
     LCS_LISTEN=0.0.0.0:7991 \
-    LCS_NAME=lightcraft-sync
+    LCS_NAME=lightcraft-sync \
+    LCS_ADMIN_LISTEN=0.0.0.0:7990
 
-# 7991 is the sync protocol (TLS + WebSocket). 7990 is the admin web UI; the hub only listens on it
-# when the web UI piece is enabled (see docs/release-interfaces.md).
+# 7991 is the sync protocol (TLS + WebSocket). 7990 is the admin web UI; it binds all interfaces
+# inside the container so the published port reaches it, and the publish address decides who can
+# connect (docs/configuration.md).
 VOLUME ["/data"]
 EXPOSE 7991 7990
 

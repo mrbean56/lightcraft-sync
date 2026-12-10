@@ -1,9 +1,10 @@
 # LightCraft Sync hub configuration. Read by systemd as an EnvironmentFile, so it is a list of
-# LCS_* key=value lines (no `export`, no shell). The unit already sets LCS_DATA and LCS_LISTEN;
-# anything here overrides them.
-#
+# LCS_* key=value lines (no `export`, no shell). Every `serve` flag has an LCS_* variable of the
+# same meaning and a flag wins over the environment; the full table is docs/configuration.md.
+# The unit already sets LCS_DATA, LCS_LISTEN and LCS_NAME; anything here overrides them.
+
 # The sync port. Keep it on the LAN, Tailscale or a tunnel; do not publish it on the internet
-# without the hub's public-certificate mode.
+# without the hub's public-certificate trust mode (LCS_PAIR_TRUST=webpki behind a TLS proxy).
 LCS_LISTEN=0.0.0.0:7991
 
 # Name shown to clients and in `lightcraft-sync status`.
@@ -13,6 +14,28 @@ LCS_NAME=lightcraft-sync
 # if you also give lightcraft-sync write access to the new directory.
 #LCS_DATA=/var/lib/lightcraft-sync
 
-# Admin web UI (owned by the hub web UI piece; see docs/release-interfaces.md). Defaults to
-# 127.0.0.1:7990. Keep it on loopback or behind an authenticating reverse proxy.
+# Transport. Leave it at the default (the hub's own certificate, clients pin it) on a LAN.
+# Behind a TLS-terminating reverse proxy or tunnel, listen on loopback with:
+#   LCS_TLS=none
+#   LCS_WS_PATH=/sync
+#   LCS_PAIR_TRUST=webpki
+#LCS_TLS=self-signed
+#LCS_WS_PATH=/sync
+#LCS_PAIR_TRUST=pinned
+
+# What a pairing QR advertises when the hub is reached through a tunnel or proxy: the public
+# hostname and port clients use, not the LAN address. `lightcraft-sync status` shows it.
+#LCS_PUBLIC_URL=https://sync.example.com
+
+# Largest accepted WebSocket message (bytes, or a Ki/Mi/Gi suffix; default 256MiB). Behind
+# Cloudflare's free plan keep it under the 100 MB request-body cap.
+#LCS_MAX_MESSAGE=95MiB
+
+# Admin web UI. Defaults to 127.0.0.1:7990. Keep it on loopback or behind an authenticating
+# reverse proxy; `off` disables it.
 #LCS_ADMIN_LISTEN=127.0.0.1:7990
+# Set when a browser reaches the UI over HTTPS (cookies carry Secure).
+#LCS_ADMIN_SECURE_COOKIES=1
+# First-run password: read only while admin.json does not exist yet. Prefer the setup token the
+# hub prints on its first start.
+#LCS_ADMIN_PASSWORD=

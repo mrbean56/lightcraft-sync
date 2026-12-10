@@ -1,7 +1,7 @@
-# Tailscale sidecar for the LightCraft Sync hub: an overlay on packaging/docker/compose.yml.
+# Tailscale sidecar for the LightCraft Sync hub: an overlay on packaging/docker/docker-compose.yml.
 #
 #   TS_AUTHKEY=tskey-auth-... LCS_PUBLIC_URL=https://lightcraft-sync.example.ts.net \
-#     docker compose -f packaging/docker/compose.yml \
+#     docker compose -f packaging/docker/docker-compose.yml \
 #                    -f packaging/docker/compose.tailscale.yml \
 #                    --profile tailscale up -d
 #
@@ -11,11 +11,11 @@
 #  * tailscale/serve.json publishes HTTPS 443 (Sync, MagicDNS certificate) and 8443 (admin UI) on
 #    the tailnet, and can be Funneled (public internet).
 # A TLS-terminating Serve/Funnel needs the client's public-certificate trust mode; see
-# docs/tunnels.md and docs/release-interfaces.md.
+# docs/tunnels.md and docs/configuration.md.
 #
 # `ports: !reset []` needs Docker Compose 2.24 or newer.
 services:
-  hub:
+  lightcraft-sync:
     # Inside the sidecar's namespace the hub binds the tailnet address directly.
     network_mode: "service:tailscale"
     # The base file maps 7991 on the host; that mapping belongs to the sidecar's namespace now.

@@ -26,7 +26,10 @@ LCS_DATA=/var/lib/lightcraft-sync lightcraft-sync serve --listen 0.0.0.0:7991 --
 ```
 
 `--data`/`LCS_DATA`, `--listen`/`LCS_LISTEN` and `--name`/`LCS_NAME` set the same three values; a
-flag wins over the environment. On first start the hub generates `hub-cert.pem` / `hub-key.pem`
+flag wins over the environment. Every other `serve` flag works the same way — the full table is
+[`docs/configuration.md`](../../docs/configuration.md).
+
+On first start the hub generates `hub-cert.pem` / `hub-key.pem`
 (0600) and prints the certificate fingerprint (SHA-256, hex). The client pins that fingerprint;
 there is no PKI. Restarting keeps the certificate, so paired devices keep trusting the hub.
 
@@ -146,8 +149,9 @@ secret is refused.
 
 **TLS.** The admin UI is plain HTTP, meant for `127.0.0.1` or a trusted LAN; it does not speak the
 sync protocol and needs no certificate. To reach it from outside, put it behind a TLS reverse proxy
-or tunnel, forward the client's `Host` (the pairing page builds the `lcsync://` URI from it and
-defaults to the sync port), and start the hub with `--admin-secure-cookies`. Never publish 7990
+or tunnel, forward the client's `Host` (the pairing page builds the `lcsync://` URI from it, using
+the sync port or the `LCS_PUBLIC_URL` port when that host matches), and start the hub with
+`--admin-secure-cookies`. Never publish 7990
 directly. The sync listener keeps its pinned self-signed certificate.
 
 **Online clean-up.** Storage ▸ Run clean-up removes content no index path references any more (a

@@ -12,7 +12,8 @@ Group=lightcraft-sync
 Environment=LCS_DATA=/var/lib/lightcraft-sync
 Environment=LCS_LISTEN=0.0.0.0:7991
 Environment=LCS_NAME=lightcraft-sync
-# Optional overrides (LCS_LISTEN, LCS_NAME, LCS_DATA; the web UI piece adds LCS_ADMIN_LISTEN).
+# Optional overrides: any LCS_* variable from docs/configuration.md (transport, public URL,
+# admin UI, message size).
 EnvironmentFile=-/etc/lightcraft-sync/config
 ExecStart=/usr/bin/lightcraft-sync serve
 Restart=on-failure

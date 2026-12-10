@@ -20,7 +20,7 @@ on the router:
 
 Whenever TLS terminates at the edge (Serve, Funnel, Cloudflare), the client must run in the
 **public-certificate trust mode** (`LCS_TLS_MODE=public`, the TLS piece — see
-`docs/release-interfaces.md`) and must trust the hub through the name the certificate is for. The
+`docs/configuration.md`) and must trust the hub through the name the certificate is for. The
 pairing QR then has to advertise that name, which is what `--public-url` / `LCS_PUBLIC_URL` does.
 The hub itself keeps listening with its self-signed certificate either way; the edge proxies to it
 over `https+insecure` / `noTLSVerify`.
@@ -81,7 +81,7 @@ no trust-mode change. Expose the admin UI only through the tailnet ACLs.
 # Sync at https://lightcraft-sync.<tailnet>.ts.net/  (hub WebSocket path is /sync)
 sudo tailscale serve --bg --https=443 https+insecure://127.0.0.1:7991
 # Admin UI on its own port, also tailnet-only
-sudo tailscale serve --bg --https=8443 http://127.0.0.1:7992
+sudo tailscale serve --bg --https=8443 http://127.0.0.1:7990
 ```
 
 `https+insecure` is Tailscale's pseudo-scheme for a backend with a certificate it cannot verify —
@@ -93,7 +93,8 @@ public-certificate trust mode; with it, `wss://lightcraft-sync.<tailnet>.ts.net:
 they open.
 
 `packaging/tunnels/systemd/lightcraft-sync-tailscale-serve.service` applies both commands at boot
-and `lightcraft-sync-tailscale.conf` is a drop-in for the hub unit that sets `LCS_PUBLIC_URL`.
+and `lightcraft-sync-tailscale.conf` is a drop-in for the hub unit that sets `LCS_PUBLIC_URL` and
+`LCS_PAIR_TRUST=webpki`.
 
 To keep pinning and skip the trust-mode change, use TCP passthrough instead of Serve:
 
@@ -129,10 +130,10 @@ with Funnel off:
 ```sh
 export TS_AUTHKEY=tskey-auth-…
 export LCS_PUBLIC_URL=https://lightcraft-sync.example.ts.net
-docker compose -f packaging/docker/compose.yml \
+docker compose -f packaging/docker/docker-compose.yml \
                -f packaging/docker/compose.tailscale.yml \
                --profile tailscale up -d
-docker compose -f packaging/docker/compose.yml -f packaging/docker/compose.tailscale.yml \
+docker compose -f packaging/docker/docker-compose.yml -f packaging/docker/compose.tailscale.yml \
                --profile tailscale exec hub lightcraft-sync pair qr --data /data
 ```
 
@@ -140,8 +141,8 @@ The hub keeps its certificate and fingerprint; because it shares the sidecar's n
 peers also reach it directly at `:7991`, which keeps pinning available. Editing a key's
 `AllowFunnel` value in `serve.json` and restarting the `tailscale` service turns Funnel on.
 
-> The overlay needs Docker Compose 2.24 or newer for `ports: !reset []`, and the base compose file
-> must name the hub service `hub` (see `docs/release-interfaces.md`).
+> The overlay needs Docker Compose 2.24 or newer for `ports: !reset []`; the base file
+> `packaging/docker/docker-compose.yml` names the service `lightcraft-sync`, which the overlay uses.
 
 ## Cloudflare Tunnel
 
@@ -155,8 +156,8 @@ Add two public hostnames to the tunnel:
 
 | Public hostname | Service | Notes |
 |---|---|---|
-| `sync.example.com` | `https://hub:7991` (native: `https://127.0.0.1:7991`) | **No TLS Verify** on: the hub's certificate is self-signed |
-| `admin.example.com` | `http://hub:7992` (native: `http://127.0.0.1:7992`) | put **Cloudflare Access** in front |
+| `sync.example.com` | `https://lightcraft-sync:7991` (native: `https://127.0.0.1:7991`) | **No TLS Verify** on: the hub's certificate is self-signed |
+| `admin.example.com` | `http://lightcraft-sync:7990` (native: `http://127.0.0.1:7990`) | put **Cloudflare Access** in front |
 
 If you use a locally-managed tunnel instead of a token, the same ingress is in
 `packaging/docker/cloudflared/config.example.yml`; install it at `/etc/cloudflared/config.yml`.
@@ -166,7 +167,7 @@ If you use a locally-managed tunnel instead of a token, the same ingress is in
 ```sh
 # Docker
 TUNNEL_TOKEN=… LCS_PUBLIC_URL=https://sync.example.com \
-  docker compose -f packaging/docker/compose.yml \
+  docker compose -f packaging/docker/docker-compose.yml \
                  -f packaging/docker/compose.cloudflared.yml \
                  --profile cloudflared up -d
 
@@ -260,7 +261,7 @@ the `lcsync://` line must both show the edge hostname.
 | QR still shows a private LAN address | `LCS_PUBLIC_URL` not set on the **hub** process, or it was set only in the shell running `pair qr` |
 | `tailscale serve` fails with "HTTPS is not enabled" | Enable HTTPS certificates for the tailnet in the admin console |
 | Funnel reports the port is not allowed | Funnel accepts 443, 8443 and 10000 only; serve Sync on 443 |
-| Cloudflare returns 502/526 | Origin unreachable or certificate rejected: use `https://hub:7991` with **No TLS Verify** `noTLSVerify: true` |
+| Cloudflare returns 502/526 | Origin unreachable or certificate rejected: use `https://lightcraft-sync:7991` with **No TLS Verify** `noTLSVerify: true` |
 | WebSocket closes immediately through Cloudflare | Access is intercepting `sync.example.com`; remove the Access application for that hostname |
 | `WebSocket: message too big` / connection reset on a large upload | Lower `LCS_MAX_MESSAGE` below the plan's body cap; see above |
 | Admin UI reachable from the internet | Remove the Funnel/ingress for the admin port; keep it tailnet- or Access-protected |
@@ -270,7 +271,7 @@ the `lcsync://` line must both show the edge hostname.
 
 - Pair from the LAN or the tailnet when you can. The six-digit PIN is rate-limited and SPAKE2-bound,
   but a QR or PIN exposed on a public Funnel is still a pairing attempt anyone can make.
-- Never publish port 7992 (admin UI) or the `admin.sock` socket through a tunnel. The admin UI is
+- Never publish port 7990 (admin UI) or the `admin.sock` socket through a tunnel. The admin UI is
   LAN-trust by design; Access or tailnet ACLs are the outer wall, not a substitute for it.
 - Certificate pinning is the strongest option. Use it wherever the client can reach the hub
   directly (LAN, tailnet at `:7991`, TCP passthrough) and use the public-certificate trust mode

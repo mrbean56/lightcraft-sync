@@ -5,6 +5,10 @@
 #   packaging/native/build-packages.sh deb             # one format
 #   TARGET=aarch64-unknown-linux-gnu packaging/native/build-packages.sh
 #
+# The release pipeline hands in a static binary it already built:
+#   BINARY=dist/release/lightcraft-sync-0.22.0-sync.1-linux-arm64-musl \
+#     TARGET=aarch64-unknown-linux-musl packaging/native/build-packages.sh all
+#
 # Requires: a Rust toolchain, the target installed (`rustup target add …`), a C toolchain for ring,
 # and nfpm (https://nfpm.goreleaser.com, $NFPM or on PATH). Packages land in dist/release/.
 set -euo pipefail
@@ -30,13 +34,19 @@ version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)
 nfpm=${NFPM:-nfpm}
 command -v "$nfpm" >/dev/null 2>&1 || { echo "nfpm not found: install it or set NFPM=/path/to/nfpm" >&2; exit 1; }
 
-echo "building lightcraft-sync ${version} for ${target}"
-cargo build --release --locked -p lightcraft-sync --target "$target"
-
-binary="target/${target}/release/lightcraft-sync"
-[ -x "$binary" ] || { echo "missing $binary" >&2; exit 1; }
 mkdir -p dist/native dist/release
-install -m 0755 "$binary" dist/native/lightcraft-sync
+if [ -n "${BINARY:-}" ]; then
+    # A binary someone else built (the release workflow's static musl one): package it as is.
+    [ -x "$BINARY" ] || { echo "BINARY=$BINARY is not executable" >&2; exit 1; }
+    echo "packaging ${BINARY} as ${version} for ${target}"
+    install -m 0755 "$BINARY" dist/native/lightcraft-sync
+else
+    echo "building lightcraft-sync ${version} for ${target}"
+    cargo build --release --locked -p lightcraft-sync --target "$target"
+    binary="target/${target}/release/lightcraft-sync"
+    [ -x "$binary" ] || { echo "missing $binary" >&2; exit 1; }
+    install -m 0755 "$binary" dist/native/lightcraft-sync
+fi
 
 export VERSION="$version" NFPM_ARCH="$arch"
 for packager in deb rpm; do

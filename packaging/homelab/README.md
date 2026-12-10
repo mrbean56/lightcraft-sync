@@ -8,7 +8,7 @@ ports, and keep the library in one data directory:
 | Sync port | `7991/tcp` — TLS WebSocket, clients pin the hub's certificate |
 | Admin UI port | `7990/tcp` — plain HTTP, **LAN only** (hub web UI, shipped in the same release) |
 | Data directory | `/data` in a container, `/var/lib/lightcraft-sync` on a native install |
-| Container environment | `LCS_DATA`, `LCS_LISTEN`, `LCS_NAME`, `LCS_ADMIN_LISTEN`, `PUID`, `PGID` (`docs/release-interfaces.md`) |
+| Container environment | `LCS_DATA`, `LCS_LISTEN`, `LCS_NAME`, `LCS_ADMIN_LISTEN`, `PUID`, `PGID` (`docs/configuration.md`) |
 | Health | `lightcraft-sync health --data <dir>`; the image ships it as its `HEALTHCHECK` |
 
 The data directory is the library replica: certificate and key, paired devices, the record log, the
@@ -23,11 +23,12 @@ docker exec -it lightcraft-sync lightcraft-sync pair pin --data /data         # 
 docker exec -it lightcraft-sync lightcraft-sync pair qr --data /data --host 203.0.113.10
 ```
 
-`--host` is the address the device uses, `--port` the port in the pairing URL (both default to the
-hub's own listen address), and `--pair-trust webpki` is for a hub behind a TLS-terminating proxy. For
-a LAN-only install the defaults are right; see [docs/reverse-proxy.md](../../docs/reverse-proxy.md)
-for the proxy case. The certificate is generated on first start and kept, so a restarted or moved hub
-keeps the pairing.
+`--host` is the address the device uses and `--port` the port in the pairing URL; without `--host`
+the hub's `LCS_PUBLIC_URL` (a tunnel) or its LAN address is used. A hub behind a TLS-terminating
+proxy runs with `LCS_TLS=none` and `LCS_PAIR_TRUST=webpki` — see
+[docs/reverse-proxy.md](../../docs/reverse-proxy.md) and [docs/configuration.md](../../docs/configuration.md).
+For a LAN-only install the defaults are right. The certificate is generated on first start and kept,
+so a restarted or moved hub keeps the pairing.
 
 ## Docker — Portainer or Dockge
 

@@ -2,8 +2,7 @@
 
 The hub is a single binary. It owns the shared state for one photo library: the edit lease, the
 record log, the latest snapshot, a content-addressed copy of originals and previews, and the list of
-paired devices. It speaks TLS + WebSocket on **7991**; the admin web UI (optional, and owned by a
-separate piece) uses **7990**.
+paired devices. It speaks TLS + WebSocket on **7991**; the admin web UI (optional) uses **7990**.
 
 Pick one install method:
 
@@ -11,7 +10,8 @@ Pick one install method:
 - [Native packages](#deb-and-rpm) — `.deb` / `.rpm`, systemd unit and `/etc/lightcraft-sync/config`.
 - [Static binary](#static-binary) — no package manager, musl build, systemd unit by hand.
 
-See [release-interfaces.md](release-interfaces.md) for the names other pieces rely on.
+Every flag, environment variable, port and file is in
+[configuration.md](configuration.md).
 
 ## Docker
 
