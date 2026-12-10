@@ -88,23 +88,41 @@ cargo test -p lightcraft-sync              # hub unit + integration tests
 ```sh
 cargo build --release -p lightcraft-sync
 sudo install -m 0755 target/release/lightcraft-sync /usr/local/bin/
-lightcraft-sync serve --data /var/lib/lightcraft-sync --listen 0.0.0.0:7991
+sudo useradd --system --home /var/lib/lightcraft-sync --shell /usr/sbin/nologin lightcraft-sync
+sudo install -d -o lightcraft-sync -g lightcraft-sync -m 0700 /var/lib/lightcraft-sync
+sudo install -m 0644 apps/lightcraft-sync/lightcraft-sync.service /etc/systemd/system/
+sudo systemctl daemon-reload && sudo systemctl enable --now lightcraft-sync
 ```
 
-A systemd unit is in `apps/lightcraft-sync/lightcraft-sync.service`; its README documents pairing,
-the data directory and the admin commands.
+The unit sets `LCS_DATA=/var/lib/lightcraft-sync` and listens on `0.0.0.0:7991`; override either in
+`/etc/lightcraft-sync/config`. A static musl build is available too:
+`packaging/native/build-static.sh`. The full guide, including pairing and backups, is
+[docs/install-hub.md](docs/install-hub.md).
 
 ### Hub — Docker
 
 ```sh
-# TODO: image, compose file, volume, PUID/PGID and healthcheck (Phase 2)
+docker build -f packaging/docker/Dockerfile -t lightcraft-sync:0.22.0-sync.1 .
+docker run -d --name lightcraft-sync --restart unless-stopped \
+  -p 7991:7991 -p 127.0.0.1:7990:7990 \
+  -e PUID="$(id -u)" -e PGID="$(id -g)" -v "$PWD/data:/data" \
+  lightcraft-sync:0.22.0-sync.1
 ```
+
+The image is multi-arch (amd64/arm64), runs the hub as a non-root user, stores everything in
+`/data`, and has a `lightcraft-sync health` healthcheck. A compose example and `.env.example` are in
+`packaging/docker/`.
 
 ### Hub — native packages
 
 ```sh
-# TODO: .deb / .rpm / static musl binary, systemd unit and env file (Phase 2)
+packaging/native/build-packages.sh          # .deb and .rpm in dist/release/
+sudo apt install ./dist/release/lightcraft-sync_*.deb
 ```
+
+The packages install `/usr/bin/lightcraft-sync`, the hardened systemd unit, a `lightcraft-sync`
+system user, `/etc/lightcraft-sync/config` and the data directory
+`/var/lib/lightcraft-sync`. See [docs/install-hub.md](docs/install-hub.md).
 
 ### Desktop
 

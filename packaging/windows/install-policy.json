@@ -1,7 +1,7 @@
 {
   "id": "lightcraft",
-  "name": "LightCraft",
-  "upgradeCode": "229BB552-5EFD-479A-BA86-8CB6D926390C",
+  "name": "LightCraft Sync",
+  "upgradeCode": "3F2A9C1E-6D4B-4E57-9A83-1C5B7D2E4F60",
   "sources": [
     "lightcraft.wxs"
   ],
@@ -26,7 +26,7 @@
     ],
     [
       "-1",
-      "Software\\LightCraft",
+      "Software\\LightCraft Sync",
       "InstallFolder",
       "[INSTALLFOLDER]"
     ]

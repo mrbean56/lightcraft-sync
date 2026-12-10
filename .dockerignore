@@ -1,0 +1,20 @@
+# Build context for packaging/docker/Dockerfile: only the sources the hub needs.
+/target
+/target-*
+/dist
+/.git
+/docs
+/corpus
+/craft-fonts
+/assets
+/apps/lightcraft-android/android
+/apps/lightcraft-android/build
+/apps/lightcraft-android/.gradle
+/apps/lightcraft-web
+/tools
+/contributors
+/clean-room
+**/target
+**/*.safetensors
+**/.gradle
+**/node_modules

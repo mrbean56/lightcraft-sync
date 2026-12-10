@@ -26,3 +26,4 @@ __pycache__/
 # local secrets, never committed
 .env
 .env.*
+!packaging/docker/.env.example
