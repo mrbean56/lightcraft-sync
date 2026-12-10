@@ -45,7 +45,7 @@ jobs:
       version: ${{ steps.v.outputs.version }}
       prerelease: ${{ steps.v.outputs.prerelease }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - name: Private content gate
@@ -95,7 +95,7 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 120
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - name: Install build dependencies
@@ -122,7 +122,7 @@ jobs:
           VERSION: ${{ needs.prepare.outputs.version }}
           GITHUB_REPOSITORY: ${{ github.repository }}
         run: packaging/linux/package.sh --formats "appimage deb rpm tar"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: desktop-linux
           path: dist/release/*
@@ -139,7 +139,7 @@ jobs:
     environment: release
     timeout-minutes: 120
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
@@ -165,7 +165,7 @@ jobs:
           WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
           WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
         run: ./packaging/windows/package.ps1 -Arch x64
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: desktop-windows
           path: dist/release/*
@@ -185,7 +185,7 @@ jobs:
     env:
       MACOS_SIGN_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
@@ -223,7 +223,7 @@ jobs:
             echo "::warning::no MACOS_SIGN_IDENTITY secret: the .dmg is ad-hoc signed, not notarized"
           fi
           packaging/macos/package.sh --arch universal
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: desktop-macos
           path: dist/release/*
@@ -231,7 +231,8 @@ jobs:
           retention-days: 7
 
   # Hub — static musl binaries for x86_64 and aarch64. `cross` provides the musl toolchains (the
-  # hub pulls in ring, which needs a real cross toolchain); RUSTFLAGS strip the release binaries.
+  # hub pulls in ring, which needs a real cross toolchain); CARGO_PROFILE_RELEASE_STRIP keeps the
+  # release binaries small.
   hub-binaries:
     name: Hub (static ${{ matrix.arch }})
     needs: prepare
@@ -246,7 +247,7 @@ jobs:
           - arch: aarch64
             target: aarch64-unknown-linux-musl
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
@@ -276,7 +277,7 @@ jobs:
           install -Dm755 "$bin" "dist/release/$out"
           tar -C dist/release -czf "dist/release/$out.tar.gz" "$out"
           if [ "$ARCH" = x86_64 ]; then "dist/release/$out" --version; fi
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: hub-${{ matrix.arch }}
           path: dist/release/*
@@ -291,7 +292,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - name: Check for the packaging script
@@ -303,7 +304,7 @@ jobs:
             echo "::notice::packaging/hub/package.sh is missing; skipping .deb/.rpm"
             echo "exists=false" >> "$GITHUB_OUTPUT"
           fi
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         if: steps.script.outputs.exists == 'true'
         with:
           pattern: hub-*
@@ -315,14 +316,14 @@ jobs:
           VERSION: ${{ needs.prepare.outputs.version }}
           DIST: dist/release
         run: packaging/hub/package.sh dist/release
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: steps.script.outputs.exists == 'true'
         with:
           name: hub-packages
           path: dist/release/*.deb
           if-no-files-found: error
           retention-days: 7
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: steps.script.outputs.exists == 'true'
         with:
           name: hub-rpm
@@ -341,7 +342,7 @@ jobs:
       contents: read
       packages: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - id: dockerfile
@@ -355,11 +356,11 @@ jobs:
       - id: owner
         # GHCR names are lowercase; the GitHub login need not be.
         run: echo "owner=${GITHUB_REPOSITORY_OWNER,,}" >> "$GITHUB_OUTPUT"
-      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-qemu-action@v4
         if: steps.dockerfile.outputs.exists == 'true'
-      - uses: docker/setup-buildx-action@v3
+      - uses: docker/setup-buildx-action@v4
         if: steps.dockerfile.outputs.exists == 'true'
-      - uses: docker/login-action@v3
+      - uses: docker/login-action@v4
         if: steps.dockerfile.outputs.exists == 'true'
         with:
           registry: ghcr.io
@@ -367,13 +368,13 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
       - id: meta
         if: steps.dockerfile.outputs.exists == 'true'
-        uses: docker/metadata-action@v5
+        uses: docker/metadata-action@v6
         with:
           images: ghcr.io/${{ steps.owner.outputs.owner }}/lightcraft-sync
           tags: |
             type=raw,value=${{ needs.prepare.outputs.version }}
             type=raw,value=latest,enable=${{ needs.prepare.outputs.prerelease == 'false' }}
-      - uses: docker/build-push-action@v6
+      - uses: docker/build-push-action@v7
         if: steps.dockerfile.outputs.exists == 'true'
         with:
           context: .
@@ -403,14 +404,14 @@ jobs:
       matrix:
         abi: [arm64-v8a]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: "21"
-      - uses: android-actions/setup-android@v3
+      - uses: android-actions/setup-android@v4
       - name: Install the NDK
         run: |
           # Keep in sync with ndkVersion in app/build.gradle.kts.
@@ -425,7 +426,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: release-android-${{ matrix.abi }}
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@v6
       - name: Write the release keystore
         id: keystore
         env:
@@ -468,7 +469,7 @@ jobs:
       - name: Remove the keystore
         if: always()
         run: rm -f "${RUNNER_TEMP}/release.keystore"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: android-${{ matrix.abi }}
           path: dist/release/*.apk
@@ -484,7 +485,7 @@ jobs:
     runs-on: macos-latest
     timeout-minutes: 120
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - id: app
@@ -513,7 +514,7 @@ jobs:
           apps/lightcraft-ios/scripts/build-ipa.sh dist/release
           ls -l dist/release
           compgen -G "dist/release/*.ipa" >/dev/null || { echo "::error::no .ipa in dist/release"; exit 1; }
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: steps.app.outputs.exists == 'true'
         with:
           name: ios
@@ -542,10 +543,10 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: artifacts
           merge-multiple: true
@@ -586,7 +587,7 @@ jobs:
               echo "Checksums are in \`SHA256SUMS\`."
             } > body.md
           fi
-      - uses: softprops/action-gh-release@v2
+      - uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ github.ref_name }}
           name: LightCraft Sync v${{ needs.prepare.outputs.version }}
