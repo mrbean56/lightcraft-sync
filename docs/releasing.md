@@ -90,29 +90,42 @@ run waits for that approval too.
 
 ### Creating the Android keystore (locally, once)
 
-Create it on your own machine and keep it; the workflow only ever gets the base64 of the file. **Never
-commit the keystore, its passwords, or the base64 anywhere in the repository.**
+The release key is a PKCS12 keystore, alias `lightcraftsync`, RSA 4096, valid 10 000 days (to
+2054-04-27). Its certificate SHA-256 fingerprint — what `apksigner verify --print-certs` must print
+for a released APK — is:
 
-```sh
-keytool -genkeypair -v \
-  -keystore lightcraft-release.jks \
-  -storetype JKS \
-  -alias lightcraft \
-  -keyalg RSA -keysize 4096 -validity 10000 \
-  -dname "CN=LightCraft Sync, O=LightCraft Sync, C=CA"
-
-# the base64 the secret expects (macOS: base64 -i lightcraft-release.jks | pbcopy)
-base64 -w0 lightcraft-release.jks
+```
+14:28:BB:89:6E:95:D1:14:49:FD:33:88:C3:4B:F0:08:F6:5A:BF:09:49:36:D9:6B:75:DE:39:A4:FE:29:78:DF
 ```
 
-Then set, in the release environment:
+The keystore, its password and that fingerprint are kept in the Vaultwarden item **“LightCraft Sync —
+Android release keystore”** (attachments `android-release.p12` and `credentials.txt`). Create a
+replacement the same way; **never commit the keystore, its passwords, or the base64 anywhere in the
+repository.**
 
-- `ANDROID_KEYSTORE_BASE64` — the single-line base64 above;
-- `ANDROID_KEYSTORE_PASSWORD` — the keystore password;
-- `ANDROID_KEY_ALIAS` — `lightcraft` in the example;
-- `ANDROID_KEY_PASSWORD` — usually the same as the keystore password.
+```sh
+umask 077
+openssl rand -base64 48 | tr -d '\n' > password
+keytool -genkeypair -v \
+  -keystore android-release.p12 \
+  -storetype PKCS12 \
+  -alias lightcraftsync \
+  -keyalg RSA -keysize 4096 -validity 10000 \
+  -dname "CN=LightCraft Sync, O=LightCraft Sync" \
+  -storepass:file password -keypass:file password
 
-Back the `.jks` up somewhere safe and offline: an APK signed by a new key cannot update an app
+# the base64 the secret expects
+base64 -w0 android-release.p12 > android-release.p12.b64
+```
+
+Then set, in the release environment (PKCS12 keeps one password for the store and the key):
+
+- `ANDROID_KEYSTORE_BASE64` — the single-line base64 above (`gh secret set … < android-release.p12.b64`);
+- `ANDROID_KEYSTORE_PASSWORD` — the password file;
+- `ANDROID_KEY_ALIAS` — `lightcraftsync`;
+- `ANDROID_KEY_PASSWORD` — the same password file.
+
+Back the `.p12` up somewhere safe and offline: an APK signed by a new key cannot update an app
 installed from a release signed by the old one. `keytool -list -v -keystore …` prints the SHA-256
 fingerprint to compare against the APK (`apksigner verify --print-certs app-release.apk`).
 
