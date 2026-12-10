@@ -32,3 +32,8 @@ getrandom = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 log = { workspace = true }
+# admin web UI: a small HTTP stack, argon2id password hashing, and SHA-1 for TOTP (RFC 6238's
+# default algorithm; the QR code and base64/base32 helpers are ours).
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "form"] }
+argon2 = "0.5"
+sha1 = "0.10"

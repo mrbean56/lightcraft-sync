@@ -2,6 +2,7 @@
 //!
 //! ```text
 //! lightcraft-sync serve --data DIR [--listen 0.0.0.0:7991] [--name NAME]
+//!                      [--admin-listen 127.0.0.1:7990|off] [--admin-secure-cookies]
 //! lightcraft-sync pair qr --data DIR [--host HOST]
 //! lightcraft-sync pair pin --data DIR
 //! lightcraft-sync devices --data DIR
@@ -17,7 +18,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use lightcraft_sync::qr;
-use lightcraft_sync::{ADMIN_SOCKET, Config, Hub};
+use lightcraft_sync::{ADMIN_SOCKET, AdminConfig, Config, Hub};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
@@ -82,13 +83,16 @@ fn usage() {
         "lightcraft-sync: LightCraft sync hub\n\n\
          USAGE:\n  \
          lightcraft-sync serve --data DIR [--listen 0.0.0.0:7991] [--name NAME]\n  \
+         \x20                    [--admin-listen 127.0.0.1:7990|off] [--admin-secure-cookies]\n  \
          lightcraft-sync pair qr --data DIR [--host HOST]\n  \
          lightcraft-sync pair pin --data DIR\n  \
          lightcraft-sync devices --data DIR\n  \
          lightcraft-sync revoke DEVICE --data DIR\n  \
          lightcraft-sync status --data DIR\n  \
          lightcraft-sync gc --data DIR\n  \
-         lightcraft-sync --version"
+         lightcraft-sync --version\n\n\
+         Environment for serve: LCS_ADMIN_LISTEN (address or off), LCS_ADMIN_SECURE_COOKIES (1),\n\
+         LCS_ADMIN_PASSWORD (first-run password; ignored once admin.json exists)."
     );
 }
 
@@ -98,6 +102,8 @@ struct Flags {
     listen: Option<SocketAddr>,
     name: Option<String>,
     host: Option<String>,
+    admin_listen: Option<String>,
+    admin_secure_cookies: bool,
     positional: Vec<String>,
 }
 
@@ -123,6 +129,11 @@ fn parse(args: &[String]) -> Result<Flags, String> {
                 i += 1;
                 flags.host = Some(args.get(i).ok_or("--host needs a host")?.clone());
             }
+            "--admin-listen" => {
+                i += 1;
+                flags.admin_listen = Some(args.get(i).ok_or("--admin-listen needs an address or off")?.clone());
+            }
+            "--admin-secure-cookies" => flags.admin_secure_cookies = true,
             other if other.starts_with("--") => return Err(format!("unknown flag {other}")),
             other => flags.positional.push(other.to_string()),
         }
@@ -131,21 +142,71 @@ fn parse(args: &[String]) -> Result<Flags, String> {
     Ok(flags)
 }
 
+/// Apply the admin-UI settings from the environment, then the command line (flags win). The
+/// command's default is loopback 7990; the library's `Config::default()` deliberately uses an
+/// ephemeral port instead.
+fn apply_admin(config: &mut Config, flags: &Flags) -> Result<(), String> {
+    let mut admin = Some(AdminConfig { listen: SocketAddr::from(([127, 0, 0, 1], 7990)), ..AdminConfig::default() });
+    if let Ok(value) = std::env::var("LCS_ADMIN_LISTEN") {
+        admin = admin_listen(&value, admin)?;
+    }
+    if let Some(value) = flags.admin_listen.as_deref() {
+        admin = admin_listen(value, admin)?;
+    }
+    let Some(mut admin) = admin else {
+        config.admin = None;
+        return Ok(());
+    };
+    if flags.admin_secure_cookies || env_truthy("LCS_ADMIN_SECURE_COOKIES") {
+        admin.secure_cookies = true;
+    }
+    if let Ok(password) = std::env::var("LCS_ADMIN_PASSWORD")
+        && !password.is_empty()
+    {
+        admin.initial_password = Some(password);
+    }
+    config.admin = Some(admin);
+    Ok(())
+}
+
+fn admin_listen(value: &str, admin: Option<AdminConfig>) -> Result<Option<AdminConfig>, String> {
+    let value = value.trim();
+    if matches!(value, "off" | "none" | "0") {
+        return Ok(None);
+    }
+    let addr: SocketAddr = value.parse().map_err(|e| format!("bad admin listen address {value:?}: {e}"))?;
+    let mut config = admin.unwrap_or_default();
+    config.listen = addr;
+    Ok(Some(config))
+}
+
+fn env_truthy(name: &str) -> bool {
+    std::env::var(name).is_ok_and(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"))
+}
+
 async fn serve(args: &[String]) -> Result<(), String> {
     let flags = parse(args)?;
-    let data = flags.data.ok_or("serve needs --data DIR")?;
+    let data = flags.data.clone().ok_or("serve needs --data DIR")?;
     let mut config = Config::default();
     if let Some(listen) = flags.listen {
         config.listen = listen;
     }
-    if let Some(name) = flags.name {
-        config.name = name;
+    if let Some(name) = &flags.name {
+        config.name = name.clone();
     }
+    apply_admin(&mut config, &flags)?;
     let hub = Hub::start(config, &data).await.map_err(|e| format!("cannot start the hub: {e}"))?;
     let status = hub.admin(json!({ "cmd": "status" }));
     println!("hub {:?} listening on {}", status["name"].as_str().unwrap_or(""), hub.addr());
     println!("certificate fingerprint: {}", hub.fingerprint());
     println!("data: {}", hub.data_dir().display());
+    if let Some(addr) = hub.admin_web_addr() {
+        let shown = if addr.ip().is_unspecified() { format!("127.0.0.1:{}", addr.port()) } else { addr.to_string() };
+        println!("admin UI: http://{shown}/");
+        if let Some(token) = hub.setup_token() {
+            println!("admin setup token: {token}");
+        }
+    }
     println!("pair a device: lightcraft-sync pair qr --data {}", data.display());
     println!("Ctrl-C stops the hub.");
     tokio::signal::ctrl_c().await.map_err(|e| e.to_string())?;

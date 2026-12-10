@@ -16,8 +16,31 @@ mod pairing;
 pub mod qr;
 mod storage;
 mod tls;
+mod web;
 
 pub use hub::{ADMIN_SOCKET, Config, Hub, PinOutcome};
+pub use web::AdminConfig;
+
+use std::collections::VecDeque;
+use std::sync::Mutex;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+/// How many log lines the admin UI's logs page can show (the journal has everything).
+const RECENT_CAPACITY: usize = 500;
+
+/// `(unix milliseconds, level, message)`, oldest first.
+static RECENT: Mutex<VecDeque<(u64, &'static str, String)>> = Mutex::new(VecDeque::new());
+
+/// The last `limit` hub log lines, oldest first, for the admin UI. A copy: the caller never holds
+/// the log lock while rendering.
+pub fn recent_logs(limit: usize) -> Vec<(u64, &'static str, String)> {
+    let recent = match RECENT.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    let skip = recent.len().saturating_sub(limit);
+    recent.iter().skip(skip).cloned().collect()
+}
 
 struct StderrLogger;
 
@@ -27,7 +50,17 @@ impl log::Log for StderrLogger {
     }
 
     fn log(&self, record: &log::Record<'_>) {
+        if !self.enabled(record.metadata()) {
+            return;
+        }
         eprintln!("{:>5} {}", record.level(), record.args());
+        let at = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
+        if let Ok(mut recent) = RECENT.lock() {
+            if recent.len() == RECENT_CAPACITY {
+                recent.pop_front();
+            }
+            recent.push_back((at, record.level().as_str(), record.args().to_string()));
+        }
     }
 
     fn flush(&self) {}
