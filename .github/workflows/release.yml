@@ -1,0 +1,577 @@
+# Release pipeline: every tag `v*` builds the desktop apps, the hub, the Android APK and (when
+# apps/lightcraft-ios exists) the iOS app, then creates or updates the **draft** GitHub Release
+# "LightCraft Sync v<version>". See docs/releasing.md for the maintainer steps.
+#
+# A `workflow_dispatch` run builds everything without publishing anything (a dry run): useful to
+# check the pipeline, since a tag push is the only way to get a draft release.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to build, for a dry run (empty: the workspace version in Cargo.toml)"
+        type: string
+        default: ""
+
+# Nothing by default; each job names what it needs. Only the release job writes contents, only the
+# Docker job writes packages.
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  # Keep git quiet in the packaging scripts (the `git init` of actions/checkout prints a hint).
+  GIT_CONFIG_COUNT: "1"
+  GIT_CONFIG_KEY_0: init.defaultBranch
+  GIT_CONFIG_VALUE_0: main
+
+jobs:
+  # Resolves the version once for every job, and refuses a tag that disagrees with the manifests:
+  # the tag, `[workspace.package] version` and the Android app's version must be the same string,
+  # because the binaries, the MSI/DMG names and the APK's versionCode are all derived from it.
+  prepare:
+    name: Version
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      prerelease: ${{ steps.v.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - id: v
+        name: Resolve and check the version
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          version="$(awk '
+            /^\[/ { in_pkg = ($0 == "[workspace.package]") ; next }
+            in_pkg && $1 == "version" { gsub(/[" ]/, "", $3); print $3; exit }
+          ' Cargo.toml)"
+          if [ "$REF_TYPE" = tag ]; then
+            tag_version="${REF_NAME#v}"
+            [ "$tag_version" = "$version" ] || {
+              echo "::error::tag $REF_NAME says $tag_version, Cargo.toml says $version; bump both before tagging"
+              exit 1
+            }
+          elif [ -n "$INPUT_VERSION" ]; then
+            version="$INPUT_VERSION"
+          fi
+          gradle_version="$(sed -n 's/^lightcraft\.version=//p' apps/lightcraft-android/android/gradle.properties)"
+          [ "$gradle_version" = "$version" ] || {
+            echo "::error::gradle.properties says lightcraft.version=$gradle_version, Cargo.toml says $version"
+            exit 1
+          }
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || {
+            echo "::error::$version is not a version like 1.2.3 or 1.2.3-rc.1"
+            exit 1
+          }
+          prerelease=false
+          if [[ "$version" == *-* ]]; then prerelease=true; fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "prerelease=$prerelease" >> "$GITHUB_OUTPUT"
+          echo "building LightCraft Sync $version (prerelease=$prerelease)"
+
+  # Desktop — Linux. packaging/linux/package.sh builds the AppImage (+ .zsync), .deb, .rpm and the
+  # plain tarball, and fetches its own pinned appimagetool/runtime. Ubuntu 22.04 keeps glibc at 2.35
+  # so the binaries run on newer distributions too.
+  desktop-linux:
+    name: Desktop (Linux x86_64)
+    needs: prepare
+    runs-on: ubuntu-22.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libxkbcommon-dev libwayland-dev libx11-dev libxcb1-dev libxcursor-dev \
+            libxrandr-dev libxi-dev libfontconfig1-dev libfreetype-dev libgl1-mesa-dev libdbus-1-dev \
+            desktop-file-utils appstream zsync
+      - name: Install nfpm
+        env:
+          NFPM_VERSION: "2.47.0"
+        run: |
+          curl --proto '=https' -fsSL \
+            "https://github.com/goreleaser/nfpm/releases/download/v${NFPM_VERSION}/nfpm_${NFPM_VERSION}_Linux_x86_64.tar.gz" \
+            | sudo tar -xz -C /usr/local/bin nfpm
+          nfpm --version
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-desktop-linux
+      - name: Package
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: packaging/linux/package.sh --formats "appimage deb rpm tar"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-linux
+          path: dist/release/*
+          if-no-files-found: error
+          retention-days: 7
+
+  # Desktop — Windows x64 (MSI + portable ZIP). packaging/windows/package.ps1 installs its WiX
+  # extensions itself; signing is skipped with a warning when no certificate secrets are set.
+  desktop-windows:
+    name: Desktop (Windows x64)
+    needs: prepare
+    runs-on: windows-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-desktop-windows
+      - name: Install WiX
+        shell: pwsh
+        run: |
+          $tools = Join-Path $env:RUNNER_TEMP 'wix'
+          dotnet tool install --tool-path $tools wix --version 5.0.2
+          if ($LASTEXITCODE -ne 0) { throw 'WiX installation failed.' }
+          $tools >> $env:GITHUB_PATH
+      - name: Package
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          # Empty secrets leave the MSI and ZIP unsigned (sign.ps1 warns and continues). The Azure
+          # Trusted Signing variables the script also accepts are not wired here; add them to this
+          # step's env to use that instead of a .pfx.
+          WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
+          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+        run: ./packaging/windows/package.ps1 -Arch x64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-windows
+          path: dist/release/*
+          if-no-files-found: error
+          retention-days: 7
+
+  # Desktop — macOS universal .dmg + CLI zip. Unsigned (ad-hoc codesign) unless the release
+  # environment holds the Apple certificate and notarization credentials; users open the app with
+  # right-click > Open the first time (docs/releasing.md).
+  desktop-macos:
+    name: Desktop (macOS universal)
+    needs: prepare
+    runs-on: macos-latest
+    timeout-minutes: 120
+    env:
+      MACOS_SIGN_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-desktop-macos
+      - name: Import the signing certificate
+        if: env.MACOS_SIGN_IDENTITY != ''
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          KEYCHAIN_PASSWORD: ${{ secrets.KEYCHAIN_PASSWORD }}
+        run: |
+          echo "$APPLE_CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security create-keychain -p "$KEYCHAIN_PASSWORD" build.keychain
+          security default-keychain -s build.keychain
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" build.keychain
+          security import "$RUNNER_TEMP/cert.p12" -k build.keychain -P "$APPLE_CERTIFICATE_PASSWORD" \
+            -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -k "$KEYCHAIN_PASSWORD" build.keychain
+          rm -f "$RUNNER_TEMP/cert.p12"
+          echo "MACOS_KEYCHAIN=build.keychain" >> "$GITHUB_ENV"
+      - name: Package
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          # Without an identity the script ad-hoc signs; a real one signs (and notarizes when the
+          # three Apple secrets are present).
+          if [ -z "${MACOS_SIGN_IDENTITY}" ]; then
+            echo "::warning::no MACOS_SIGN_IDENTITY secret: the .dmg is ad-hoc signed, not notarized"
+          fi
+          packaging/macos/package.sh --arch universal
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-macos
+          path: dist/release/*
+          if-no-files-found: error
+          retention-days: 7
+
+  # Hub — static musl binaries for x86_64 and aarch64. `cross` provides the musl toolchains (the
+  # hub pulls in ring, which needs a real cross toolchain); RUSTFLAGS strip the release binaries.
+  hub-binaries:
+    name: Hub (static ${{ matrix.arch }})
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            target: x86_64-unknown-linux-musl
+          - arch: aarch64
+            target: aarch64-unknown-linux-musl
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cross
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-hub-${{ matrix.arch }}
+      - name: Build
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          ARCH: ${{ matrix.arch }}
+          TARGET: ${{ matrix.target }}
+          CARGO_PROFILE_RELEASE_STRIP: symbols
+        run: |
+          set -euo pipefail
+          cross build --release --locked -p lightcraft-sync --target "$TARGET"
+          bin="target/$TARGET/release/lightcraft-sync"
+          file "$bin"
+          # A statically linked or static-pie ELF has no interpreter; a glibc/musl dynamic one does.
+          if readelf -l "$bin" | grep -q INTERP; then
+            echo "::error::$bin is dynamically linked"
+            exit 1
+          fi
+          out="lightcraft-sync-${VERSION}-linux-${ARCH}-musl"
+          install -Dm755 "$bin" "dist/release/$out"
+          tar -C dist/release -czf "dist/release/$out.tar.gz" "$out"
+          if [ "$ARCH" = x86_64 ]; then "dist/release/$out" --version; fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hub-${{ matrix.arch }}
+          path: dist/release/*
+          if-no-files-found: error
+          retention-days: 7
+
+  # Hub — .deb and .rpm, built by the native-packaging piece from the static binaries above. The
+  # call is skipped (green) until packaging/hub/package.sh exists; see docs/release-interfaces.md.
+  hub-packages:
+    name: Hub (.deb/.rpm)
+    needs: [prepare, hub-binaries]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check for the packaging script
+        id: script
+        run: |
+          if [ -x packaging/hub/package.sh ]; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::packaging/hub/package.sh is missing; skipping .deb/.rpm"
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/download-artifact@v4
+        if: steps.script.outputs.exists == 'true'
+        with:
+          pattern: hub-*
+          path: dist/release
+          merge-multiple: true
+      - name: Package
+        if: steps.script.outputs.exists == 'true'
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          DIST: dist/release
+        run: packaging/hub/package.sh dist/release
+      - uses: actions/upload-artifact@v4
+        if: steps.script.outputs.exists == 'true'
+        with:
+          name: hub-packages
+          path: dist/release/*.deb
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        if: steps.script.outputs.exists == 'true'
+        with:
+          name: hub-rpm
+          path: dist/release/*.rpm
+          if-no-files-found: error
+          retention-days: 7
+
+  # Hub — multi-arch image on GHCR. Both architectures come from the Dockerfile's own cross build
+  # (TARGETARCH), so QEMU has to be set up. Skipped until packaging/hub/Dockerfile exists.
+  hub-docker:
+    name: Hub (container image)
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - id: dockerfile
+        run: |
+          if [ -f packaging/hub/Dockerfile ]; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::packaging/hub/Dockerfile is missing; skipping the image"
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+      - id: owner
+        # GHCR names are lowercase; the GitHub login need not be.
+        run: echo "owner=${GITHUB_REPOSITORY_OWNER,,}" >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-qemu-action@v3
+        if: steps.dockerfile.outputs.exists == 'true'
+      - uses: docker/setup-buildx-action@v3
+        if: steps.dockerfile.outputs.exists == 'true'
+      - uses: docker/login-action@v3
+        if: steps.dockerfile.outputs.exists == 'true'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: meta
+        if: steps.dockerfile.outputs.exists == 'true'
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ steps.owner.outputs.owner }}/lightcraft-sync
+          tags: |
+            type=raw,value=${{ needs.prepare.outputs.version }}
+            type=raw,value=latest,enable=${{ needs.prepare.outputs.prerelease == 'false' }}
+      - uses: docker/build-push-action@v6
+        if: steps.dockerfile.outputs.exists == 'true'
+        with:
+          context: .
+          file: packaging/hub/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          # A dispatch on a branch is a dry run: build both architectures, publish nothing.
+          push: ${{ github.ref_type == 'tag' }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            VERSION=${{ needs.prepare.outputs.version }}
+          cache-from: type=gha,scope=hub
+          cache-to: type=gha,mode=max,scope=hub
+
+  # Android — release APK, one per ABI. Signed with the release keystore when the four secrets are
+  # set; `-Plightcraft.unsigned=true` otherwise, so an unsigned APK is never debug-key signed. The
+  # app's versionCode comes from gradle.properties (prepare checked it against the tag).
+  android:
+    name: Android (${{ matrix.abi }})
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        abi: [arm64-v8a]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: android-actions/setup-android@v3
+      - name: Install the NDK
+        run: |
+          # Keep in sync with ndkVersion in app/build.gradle.kts.
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager --install "ndk;29.0.14206865" "platforms;android-37" >/dev/null
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-ndk@4.1.2
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-android-${{ matrix.abi }}
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Write the release keystore
+        id: keystore
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          set -euo pipefail
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            umask 077
+            printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/release.keystore"
+            echo "LIGHTCRAFT_KEYSTORE=$RUNNER_TEMP/release.keystore" >> "$GITHUB_ENV"
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::ANDROID_KEYSTORE_BASE64 is empty: building an unsigned APK"
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Assemble release
+        env:
+          LIGHTCRAFT_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          LIGHTCRAFT_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          LIGHTCRAFT_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          ABI: ${{ matrix.abi }}
+          SIGNED: ${{ steps.keystore.outputs.signed }}
+        working-directory: apps/lightcraft-android/android
+        run: |
+          args=(assembleRelease "-Plightcraft.abis=${ABI}")
+          # No keystore: an unsigned release build, never one signed with the Android debug key.
+          [ "$SIGNED" = true ] || args+=(-Plightcraft.unsigned=true)
+          ./gradlew --no-daemon --stacktrace "${args[@]}"
+      - name: Collect the APK
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          ABI: ${{ matrix.abi }}
+        run: |
+          set -euo pipefail
+          apk="apps/lightcraft-android/android/app/build/outputs/apk/release/app-release.apk"
+          [ -f "$apk" ] || { echo "::error::Gradle produced no $apk"; exit 1; }
+          out="dist/release/lightcraft-sync-${VERSION}-android-${ABI}.apk"
+          install -Dm644 "$apk" "$out"
+          sha256sum "$out"
+      - name: Remove the keystore
+        if: always()
+        run: rm -f "${RUNNER_TEMP}/release.keystore"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-${{ matrix.abi }}
+          path: dist/release/*.apk
+          if-no-files-found: error
+          retention-days: 7
+
+  # iOS — unsigned .ipa from apps/lightcraft-ios (the iOS piece, when it lands). The contract is
+  # documented in docs/release-interfaces.md: the script writes *.ipa into the directory it is
+  # given. Skipped (green) while the app does not exist.
+  ios:
+    name: iOS (unsigned .ipa)
+    needs: prepare
+    runs-on: macos-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - id: app
+        run: |
+          if [ -x apps/lightcraft-ios/scripts/build-ipa.sh ]; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::apps/lightcraft-ios/scripts/build-ipa.sh is missing; skipping the .ipa"
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: dtolnay/rust-toolchain@stable
+        if: steps.app.outputs.exists == 'true'
+        with:
+          targets: aarch64-apple-ios
+      - uses: Swatinem/rust-cache@v2
+        if: steps.app.outputs.exists == 'true'
+        with:
+          key: release-ios
+      - name: Build the ipa
+        if: steps.app.outputs.exists == 'true'
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist/release
+          apps/lightcraft-ios/scripts/build-ipa.sh dist/release
+          ls -l dist/release
+          compgen -G "dist/release/*.ipa" >/dev/null || { echo "::error::no .ipa in dist/release"; exit 1; }
+      - uses: actions/upload-artifact@v4
+        if: steps.app.outputs.exists == 'true'
+        with:
+          name: ios
+          path: dist/release/*.ipa
+          if-no-files-found: error
+          retention-days: 7
+
+  # Draft release with every artifact. Re-running the workflow on the same tag replaces the assets
+  # of the existing draft; it never overwrites a published release (GitHub refuses, and the run
+  # fails loudly, so bump the version instead).
+  release:
+    name: Draft release
+    needs:
+      - prepare
+      - desktop-linux
+      - desktop-windows
+      - desktop-macos
+      - hub-binaries
+      - hub-packages
+      - hub-docker
+      - android
+      - ios
+    if: github.ref_type == 'tag' && !cancelled() && !contains(needs.*.result, 'failure')
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+      - name: Checksums
+        run: |
+          set -euo pipefail
+          cd artifacts
+          sha256sum -- * > ../SHA256SUMS
+          cd ..
+          cat SHA256SUMS
+      - name: Release notes
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          notes="docs/release-notes/${VERSION}.md"
+          if [ -f "$notes" ]; then
+            cp "$notes" body.md
+          else
+            echo "::warning::$notes is missing; the release body lists the assets only"
+            {
+              echo "LightCraft Sync v${VERSION}"
+              echo
+              echo "Checksums are in \`SHA256SUMS\`."
+            } > body.md
+          fi
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: LightCraft Sync v${{ needs.prepare.outputs.version }}
+          body_path: body.md
+          draft: true
+          prerelease: ${{ needs.prepare.outputs.prerelease == 'true' }}
+          fail_on_unmatched_files: true
+          files: |
+            artifacts/**
+            SHA256SUMS
