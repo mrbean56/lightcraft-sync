@@ -978,3 +978,17 @@ fn metered_prompts_aggregate_a_batch_and_respect_the_cooldown() {
     // every photo was already asked about: no prompt at all
     assert!(pin_ask(&waiting, &asked, now, now + PIN_ASK_EVERY * 2).is_empty());
 }
+
+/// The QR code the hub prints is the only thing the camera may hand over: anything else is refused
+/// before a socket is opened, and the in-memory demo library (which is never saved) cannot pair.
+#[test]
+fn pairing_by_qr_refuses_a_url_that_is_not_the_hubs_code() {
+    let dir = temp_dir("qr-bad-url");
+    let s = MobileSession::open(dir.to_string_lossy().into_owned(), false).unwrap();
+    let err = s.sync_pair_qr("https://example.com/pair?t=x&fp=00".into(), "Phone".into()).unwrap_err();
+    assert!(matches!(err, MobileError::Library(_)), "{err}");
+    assert!(err.to_string().contains("lcsync"), "{err}");
+
+    let demo = MobileSession::demo();
+    assert!(matches!(demo.sync_pair_qr("lcsync://hub.example.com:7991/pair?t=x&fp=00".into(), "Phone".into()), Err(MobileError::Library(_))));
+}
