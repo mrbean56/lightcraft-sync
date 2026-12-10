@@ -492,7 +492,8 @@ jobs:
           apk=apps/lightcraft-android/android/app/build/outputs/apk/release/app-release.apk
           apksigner="$(find "${ANDROID_SDK_ROOT:-$ANDROID_HOME}/build-tools" -name apksigner -type f | sort -V | tail -1)"
           [ -x "$apksigner" ] || { echo "::error::no apksigner in the SDK"; exit 1; }
-          digest="$("$apksigner" verify --print-certs "$apk" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')"
+          # apksigner 37 prints "V2 Signer: certificate SHA-256 digest:"; older ones "Signer #1 …".
+          digest="$("$apksigner" verify --print-certs "$apk" | sed -n 's/.*certificate SHA-256 digest: //p' | head -1 | tr 'A-F' 'a-f')"
           echo "APK signer SHA-256: $digest"
           # The release keystore's certificate; docs/releasing.md records it too.
           [ "$digest" = "1428bb896e95d11449fd3388c34bf008f65abf094936d96b75de39a4fe2978df" ] || {
