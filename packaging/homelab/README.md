@@ -6,7 +6,7 @@ port, and keep the library in one data directory:
 | | Value |
 |---|---|
 | Sync port | `7991/tcp` — TLS WebSocket, clients pin the hub's certificate |
-| Admin UI port | `7992/tcp` — plain HTTP, **LAN only** |
+| Admin UI port | `7992/tcp` — plain HTTP, **LAN only** (hub web UI, shipped in the same release) |
 | Data directory | `/data` in a container, `/var/lib/lightcraft-sync` on a native install |
 | Environment | `LCS_DATA_DIR`, `LCS_LISTEN`, `LCS_NAME`, `LCS_ADMIN_LISTEN`, `LCS_PUID`, `LCS_PGID`, `LCS_UMASK` (`docs/release-interfaces.md`) |
 
@@ -23,7 +23,8 @@ pct exec 105 -- lightcraft-sync pair qr --data /var/lib/lightcraft-sync --host 2
 ```
 
 `--host` is the address the device uses. For a LAN-only install that is the host's address; behind a
-reverse proxy it is the proxy name (see [docs/reverse-proxy.md](../../docs/reverse-proxy.md)). The
+reverse proxy it is the proxy name (see [docs/reverse-proxy.md](../../docs/reverse-proxy.md)) — but
+the QR embeds the hub's listen port, so through a proxy on 443 pair with `pair pin` instead. The
 certificate is generated on first start and kept, so a restarted or moved hub keeps the pairing.
 
 ## Docker — Portainer or Dockge

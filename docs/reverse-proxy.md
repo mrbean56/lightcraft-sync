@@ -246,14 +246,22 @@ The admin UI is a separate HTTP vhost in both modes; it has no pinning to preser
 
 ## Pairing with a public name
 
-The pairing URL contains the address the device should connect to, so pass the proxy name:
+The QR pairing URL is `lcsync://HOST:PORT/pair?…`, and the hub fills `PORT` with its own listen port
+(`7991`). Behind a proxy on 443 that URL is wrong unless the public port is 7991 as well, so:
 
-```sh
-lightcraft-sync pair qr --data /var/lib/lightcraft-sync --host sync.example.com
-```
+- **PIN pairing is the safe choice through a proxy.** It prints a 6-digit PIN and no address; the
+  device connects to the name and port the user types (`sync.example.com`, 443).
 
-In a container, the same command runs inside it:
-`docker exec -it lightcraft-sync lightcraft-sync pair qr --data /data --host sync.example.com`.
+  ```sh
+  lightcraft-sync pair pin --data /var/lib/lightcraft-sync
+  ```
+
+- **QR pairing through a proxy** needs the URL minted with the public port. Until
+  `pair qr --port <port>` exists (proposed in `docs/release-interfaces.md`), forward 7991 as well,
+  or mint the QR on the LAN with `--host <lan-address>` and pair there first.
+
+In a container the commands run inside it:
+`docker exec -it lightcraft-sync lightcraft-sync pair pin --data /data`.
 Without `--host` the hub guesses its LAN address, which is right only for LAN-only setups.
 
 ## Checking it works

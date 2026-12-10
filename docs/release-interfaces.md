@@ -39,6 +39,13 @@ container it runs as
 `docker exec -it lightcraft-sync lightcraft-sync pair qr --data /data --host <public host>`, and
 `--host` must be the name clients use (the proxy name), not the container address.
 
+### Pairing URL port (proposal)
+
+`pair qr` builds `lcsync://<host>:<hub listen port>/pair?…`, so behind a proxy on 443 the QR points at
+7991 unless that port is also published. Proposal: `pair qr --port <u16>` (default: the listen port)
+or `--host <name:port>`. Until it exists, `pair pin` is the way to pair through a proxy: the PIN
+carries no address, and the device connects to the name and port the user types.
+
 ### Native layout (the `.deb` the LXC installer consumes)
 
 | Path | Content |
