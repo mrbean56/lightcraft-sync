@@ -1,0 +1,29 @@
+# Apply the hub's Tailscale Serve front at boot (optional; `tailscale serve` also persists its
+# config in tailscaled's state).
+#
+#   sudo install -m 0644 packaging/tunnels/systemd/lightcraft-sync-tailscale-serve.service \
+#       /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now lightcraft-sync-tailscale-serve
+#
+# Serve terminates TLS with the MagicDNS certificate and proxies to the hub's own TLS listener.
+# Clients then need the public-certificate trust mode. To keep certificate pinning instead, use
+# the commented TCP passthrough line: tailnet peers then reach the hub at :7991 end-to-end.
+[Unit]
+Description=LightCraft sync hub: Tailscale Serve front
+Documentation=https://tailscale.com/kb/1242/tailscale-serve
+After=tailscaled.service network-online.target lightcraft-sync.service
+Wants=network-online.target
+Requires=tailscaled.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/tailscale serve --bg --https=443 https+insecure://127.0.0.1:7991
+ExecStart=/usr/bin/tailscale serve --bg --https=8443 http://127.0.0.1:7992
+# TCP passthrough alternative, keeps end-to-end TLS and pinning (no Funnel):
+#ExecStart=/usr/bin/tailscale serve --bg --tcp=7991 tcp://127.0.0.1:7991
+ExecStop=/usr/bin/tailscale serve --https=443 off
+ExecStop=/usr/bin/tailscale serve --https=8443 off
+
+[Install]
+WantedBy=multi-user.target
