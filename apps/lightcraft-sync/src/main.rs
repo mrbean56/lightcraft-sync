@@ -7,8 +7,12 @@
 //! lightcraft-sync devices --data DIR
 //! lightcraft-sync revoke DEVICE --data DIR
 //! lightcraft-sync status --data DIR
+//! lightcraft-sync health --data DIR        (exit 0 when the hub answers on admin.sock)
 //! lightcraft-sync gc --data DIR            (hub stopped: drop content no path references)
 //! ```
+//!
+//! The directory and listen address may also come from `LCS_DATA` and `LCS_LISTEN`, and the hub name
+//! from `LCS_NAME`; a flag wins over the environment. Docker and systemd use these.
 #![forbid(unsafe_code)]
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
@@ -40,7 +44,7 @@ async fn main() -> ExitCode {
 /// content, and a seed has blobs on disk whose path is not in the index yet.
 async fn gc(args: &[String]) -> Result<(), String> {
     let flags = parse(args)?;
-    let data = flags.data.ok_or("gc needs --data DIR")?;
+    let data = flags.data_dir()?;
     if Admin::connect(&data).await.is_ok() {
         return Err("the hub is running: stop it first (a client may still want that content)".into());
     }
@@ -61,6 +65,7 @@ async fn run(args: Vec<String>) -> Result<(), String> {
         "serve" => serve(&args[1..]).await,
         "pair" => pair(&args[1..]).await,
         "devices" | "status" | "revoke" => admin_command(command, &args[1..]).await,
+        "health" => health(&args[1..]).await,
         "gc" => gc(&args[1..]).await,
         "help" | "--help" | "-h" => {
             usage();
@@ -87,6 +92,7 @@ fn usage() {
          lightcraft-sync devices --data DIR\n  \
          lightcraft-sync revoke DEVICE --data DIR\n  \
          lightcraft-sync status --data DIR\n  \
+         lightcraft-sync health --data DIR\n  \
          lightcraft-sync gc --data DIR\n  \
          lightcraft-sync --version"
     );
@@ -131,16 +137,34 @@ fn parse(args: &[String]) -> Result<Flags, String> {
     Ok(flags)
 }
 
+impl Flags {
+    /// `--data` else `LCS_DATA`: Docker and systemd pass the directory once in the environment.
+    fn data_dir(&self) -> Result<PathBuf, String> {
+        self.data
+            .clone()
+            .or_else(|| std::env::var_os("LCS_DATA").map(PathBuf::from))
+            .ok_or_else(|| "a data directory is required: pass --data DIR or set LCS_DATA".to_string())
+    }
+
+    fn listen_addr(&self) -> Result<SocketAddr, String> {
+        if let Some(listen) = self.listen {
+            return Ok(listen);
+        }
+        match std::env::var("LCS_LISTEN") {
+            Ok(value) if !value.is_empty() => value.parse().map_err(|e| format!("bad LCS_LISTEN {value:?}: {e}")),
+            _ => Ok(Config::default().listen),
+        }
+    }
+
+    fn hub_name(&self) -> String {
+        self.name.clone().or_else(|| std::env::var("LCS_NAME").ok().filter(|name| !name.is_empty())).unwrap_or_else(|| Config::default().name)
+    }
+}
+
 async fn serve(args: &[String]) -> Result<(), String> {
     let flags = parse(args)?;
-    let data = flags.data.ok_or("serve needs --data DIR")?;
-    let mut config = Config::default();
-    if let Some(listen) = flags.listen {
-        config.listen = listen;
-    }
-    if let Some(name) = flags.name {
-        config.name = name;
-    }
+    let data = flags.data_dir()?;
+    let config = Config { listen: flags.listen_addr()?, name: flags.hub_name(), ..Config::default() };
     let hub = Hub::start(config, &data).await.map_err(|e| format!("cannot start the hub: {e}"))?;
     let status = hub.admin(json!({ "cmd": "status" }));
     println!("hub {:?} listening on {}", status["name"].as_str().unwrap_or(""), hub.addr());
@@ -148,16 +172,45 @@ async fn serve(args: &[String]) -> Result<(), String> {
     println!("data: {}", hub.data_dir().display());
     println!("pair a device: lightcraft-sync pair qr --data {}", data.display());
     println!("Ctrl-C stops the hub.");
-    tokio::signal::ctrl_c().await.map_err(|e| e.to_string())?;
+    shutdown_signal().await?;
     println!("shutting down…");
     hub.stop().await;
+    Ok(())
+}
+
+/// SIGINT (a terminal) or SIGTERM (docker stop, systemctl stop) ends the hub cleanly.
+async fn shutdown_signal() -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).map_err(|e| e.to_string())?;
+        tokio::select! {
+            result = tokio::signal::ctrl_c() => result.map_err(|e| e.to_string()),
+            _ = term.recv() => Ok(()),
+        }
+    }
+    #[cfg(not(unix))]
+    tokio::signal::ctrl_c().await.map_err(|e| e.to_string())
+}
+
+/// Exit 0 when a running hub answers on the admin socket: Docker's HEALTHCHECK, or a manual
+/// readiness check for a process that has stopped accepting work.
+async fn health(args: &[String]) -> Result<(), String> {
+    let flags = parse(args)?;
+    let data = flags.data_dir()?;
+    let mut admin = Admin::connect(&data).await?;
+    admin.send(&json!({ "cmd": "status" })).await?;
+    let answer = admin.receive().await?;
+    if answer["ok"] != Value::Bool(true) {
+        return Err(answer["error"].as_str().unwrap_or("the hub did not answer status").to_string());
+    }
+    println!("ok");
     Ok(())
 }
 
 async fn pair(args: &[String]) -> Result<(), String> {
     let Some(kind) = args.first() else { return Err("pair needs qr or pin".into()) };
     let flags = parse(&args[1..])?;
-    let data = flags.data.ok_or("pair needs --data DIR")?;
+    let data = flags.data_dir()?;
     match kind.as_str() {
         "qr" => pair_qr(&data, flags.host).await,
         "pin" => pair_pin(&data).await,
@@ -212,7 +265,7 @@ async fn pair_pin(data: &Path) -> Result<(), String> {
 
 async fn admin_command(command: &str, args: &[String]) -> Result<(), String> {
     let flags = parse(args)?;
-    let data = flags.data.ok_or("this command needs --data DIR")?;
+    let data = flags.data_dir()?;
     let mut admin = Admin::connect(&data).await?;
     match command {
         "devices" => {

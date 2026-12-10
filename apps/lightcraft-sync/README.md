@@ -22,12 +22,13 @@ cargo build --release -p lightcraft-sync
 ## Run
 
 ```sh
-lightcraft-sync serve --data /var/lib/lightcraft-sync --listen 0.0.0.0:7991 --name lightcraft-sync
+LCS_DATA=/var/lib/lightcraft-sync lightcraft-sync serve --listen 0.0.0.0:7991 --name lightcraft-sync
 ```
 
-On first start it generates `hub-cert.pem` / `hub-key.pem` (0600) and prints the certificate
-fingerprint (SHA-256, hex). The client pins that fingerprint; there is no PKI. Restarting keeps the
-certificate, so paired devices keep trusting the hub.
+`--data`/`LCS_DATA`, `--listen`/`LCS_LISTEN` and `--name`/`LCS_NAME` set the same three values; a
+flag wins over the environment. On first start the hub generates `hub-cert.pem` / `hub-key.pem`
+(0600) and prints the certificate fingerprint (SHA-256, hex). The client pins that fingerprint;
+there is no PKI. Restarting keeps the certificate, so paired devices keep trusting the hub.
 
 `--listen` should be a LAN or Tailscale address; port 7991 is deliberately not a public web port.
 Binding `0.0.0.0` relies on the router/firewall not forwarding 7991. Phase 2 adds a public-hostname
@@ -82,6 +83,7 @@ Other commands (they talk to the running hub over `admin.sock`):
 ```sh
 lightcraft-sync devices --data DIR          # devices, online state and position
 lightcraft-sync status  --data DIR          # head position, snapshot/log/files, lease, devices
+lightcraft-sync health  --data DIR          # exit 0 when the running hub answers
 lightcraft-sync revoke DEVICE --data DIR    # forget a device, close its connections, free the lease
 lightcraft-sync gc --data DIR               # remove file blobs no path references (hub stopped)
 ```
@@ -90,18 +92,20 @@ Revoking the lease holder clears the lease; the next `LeaseRequest` gets a fresh
 
 ## systemd
 
-See `lightcraft-sync.service` in this directory. Install as:
+`lightcraft-sync.service` in this directory is the hardened unit shipped by the .deb/.rpm (see
+`docs/install-hub.md`). Install it by hand as:
 
 ```sh
-sudo install -m 0755 target/release/lightcraft-sync /usr/local/bin/lightcraft-sync
-sudo useradd --system --home /var/lib/lightcraft-sync --shell /usr/sbin/nologin lightcraft
-sudo install -d -o lightcraft -g lightcraft -m 0700 /var/lib/lightcraft-sync
+sudo install -m 0755 target/release/lightcraft-sync /usr/bin/lightcraft-sync
+sudo useradd --system --home /var/lib/lightcraft-sync --shell /usr/sbin/nologin lightcraft-sync
+sudo install -d -o lightcraft-sync -g lightcraft-sync -m 0700 /var/lib/lightcraft-sync
 sudo install -m 0644 apps/lightcraft-sync/lightcraft-sync.service /etc/systemd/system/
 sudo systemctl daemon-reload && sudo systemctl enable --now lightcraft-sync
 journalctl -u lightcraft-sync -f
 ```
 
-Docker and other install methods are stubbed in the root README.
+Overrides (`LCS_LISTEN`, `LCS_NAME`, `LCS_DATA`) go in `/etc/lightcraft-sync/config`. Docker and
+native packages are documented in `docs/install-hub.md`.
 
 ## Protocol contract for client implementers
 

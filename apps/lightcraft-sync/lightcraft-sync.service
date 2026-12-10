@@ -1,23 +1,45 @@
 [Unit]
-Description=LightCraft sync hub
+Description=LightCraft Sync hub
+Documentation=https://github.com/mrbean56/lightcraft-sync
 After=network-online.target
 Wants=network-online.target
 
 [Service]
 Type=simple
-User=lightcraft
-Group=lightcraft
-ExecStart=/usr/local/bin/lightcraft-sync serve --data /var/lib/lightcraft-sync --listen 0.0.0.0:7991 --name lightcraft-sync
+User=lightcraft-sync
+Group=lightcraft-sync
+# The store lives in StateDirectory=, owned by lightcraft-sync, mode 0700.
+Environment=LCS_DATA=/var/lib/lightcraft-sync
+Environment=LCS_LISTEN=0.0.0.0:7991
+Environment=LCS_NAME=lightcraft-sync
+# Optional overrides (LCS_LISTEN, LCS_NAME, LCS_DATA; the web UI piece adds LCS_ADMIN_LISTEN).
+EnvironmentFile=-/etc/lightcraft-sync/config
+ExecStart=/usr/bin/lightcraft-sync serve
 Restart=on-failure
 RestartSec=5s
 
 # The data directory holds the library replica and every device secret.
 UMask=0077
-ReadWritePaths=/var/lib/lightcraft-sync
+StateDirectory=lightcraft-sync
+StateDirectoryMode=0700
+ConfigurationDirectory=lightcraft-sync
 ProtectSystem=strict
 ProtectHome=true
 PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=true
+RestrictSUIDSGID=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
 NoNewPrivileges=true
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
 LimitNOFILE=8192
 
 [Install]
