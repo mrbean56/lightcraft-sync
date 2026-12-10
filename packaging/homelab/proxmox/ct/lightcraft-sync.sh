@@ -38,6 +38,8 @@ command -v pct >/dev/null 2>&1 || msg_error "pct not found: this script creates 
 
 install_in() { # $1 = ctid
   local ctid=$1
+  # Single quotes: the body must run inside the container, with the variable passed through env.
+  # shellcheck disable=SC2016
   pct exec "$ctid" -- env "LCS_INSTALL_URL=$var_install_url" bash -c '
     set -euo pipefail
     export DEBIAN_FRONTEND=noninteractive
@@ -48,9 +50,9 @@ install_in() { # $1 = ctid
 }
 
 wait_for_network() { # $1 = ctid
-  local ctid=$1 i
+  local ctid=$1
   msg_info "Waiting for the container network"
-  for i in $(seq 1 30); do
+  for _ in $(seq 1 30); do
     if pct exec "$ctid" -- getent hosts github.com >/dev/null 2>&1; then
       msg_ok "Network is up"
       return 0
