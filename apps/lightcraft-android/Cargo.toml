@@ -8,8 +8,9 @@ description = "LightCraft on phones: the engine as a native library with Kotlin 
 
 [lib]
 name = "lightcraft_android"
-# cdylib: the library the Android app loads; lib: the tests
-crate-type = ["cdylib", "lib"]
+# cdylib: the library the Android app loads; staticlib: the iOS app links it (scripts/build-ios-xcframework.sh);
+# lib: the tests
+crate-type = ["cdylib", "staticlib", "lib"]
 
 [lints]
 workspace = true

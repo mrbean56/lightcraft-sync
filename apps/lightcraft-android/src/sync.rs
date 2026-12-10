@@ -324,6 +324,17 @@ impl MobileSession {
         Ok(code)
     }
 
+    /// Pair with the hub's QR code (`lcsync://host:port/pair?t=…&fp=…`): the camera scans it. The
+    /// URL's certificate fingerprint pins the hub, so unlike the PIN there is no verification code
+    /// for the two screens to compare. The hub lists this device as a phone. Blocks on the network
+    /// exchange: call it off the UI thread.
+    pub(crate) fn pair_qr_now(&self, url: &str, device_name: &str) -> Result<(), MobileError> {
+        let dir = self.library.clone().ok_or_else(|| MobileError::Library("the demo library is not saved, so it can't be synced".into()))?;
+        let name = if device_name.trim().is_empty() { "Phone".to_string() } else { device_name.trim().to_string() };
+        let creds = lightcraft_sync_client::pair_qr_as(url.trim(), Some(name), Some(DeviceKind::Phone)).map_err(|e| MobileError::Library(e.to_string()))?;
+        credentials::save(&dir, &creds).map_err(MobileError::Library)
+    }
+
     /// Attach the engine and start the sync thread (idempotent: already running is fine).
     pub(crate) fn start_now(&self, device_name: &str, files: &str) -> Result<(), MobileError> {
         let mut running = self.sync.lock().unwrap_or_else(PoisonError::into_inner);

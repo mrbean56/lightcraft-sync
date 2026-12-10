@@ -796,6 +796,14 @@ impl MobileSession {
         self.pair_now(&host, port, &pin, expected_fp.as_deref())
     }
 
+    /// Pair with the hub's QR code (`lcsync://host:port/pair?t=…&fp=…`, what `lightcraft-sync pair qr`
+    /// prints), as a phone's camera scans it, and remember the credentials. The fingerprint in the
+    /// URL pins the hub, so there is no verification code to compare (the PIN path keeps that).
+    /// Blocks on the network exchange: call it off the UI thread.
+    pub fn sync_pair_qr(&self, url: String, device_name: String) -> Result<(), MobileError> {
+        self.pair_qr_now(&url, &device_name)
+    }
+
     /// Start (or resume) live sync on a background thread: attach the engine, connect to the hub,
     /// catch up. `files` is `previews` (the phone keeps the hub's previews) or `full` (every file:
     /// the host test). Does nothing when the library is not paired.
