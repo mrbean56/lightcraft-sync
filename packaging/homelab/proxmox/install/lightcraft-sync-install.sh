@@ -86,9 +86,4 @@ printf '  Pair a device:           lightcraft-sync pair qr --data %s --host %s\n
 printf '  Devices, revoke:         lightcraft-sync devices --data %s\n' "$DATA_DIR"
 printf '  Public name / proxy:     docs/reverse-proxy.md in the repository\n'
 printf '  Back up:                 %s (records, snapshot, files, device secrets)\n' "$DATA_DIR"
-
-cat >/etc/motd.d/lightcraft-sync <<EOF
-LightCraft Sync hub: systemctl status lightcraft-sync
-Pair: lightcraft-sync pair qr --data ${DATA_DIR} --host ${ip}
-EOF
 msg_ok "Done"

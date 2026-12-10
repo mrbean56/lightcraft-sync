@@ -40,7 +40,7 @@ install_in() { # $1 = ctid
   local ctid=$1
   # Single quotes: the body must run inside the container, with the variable passed through env.
   # shellcheck disable=SC2016
-  pct exec "$ctid" -- env "LCS_INSTALL_URL=$var_install_url" bash -c '
+  pct exec "$ctid" -- env "LCS_INSTALL_URL=$var_install_url" bash -lc '
     set -euo pipefail
     export DEBIAN_FRONTEND=noninteractive
     apt-get update -qq
