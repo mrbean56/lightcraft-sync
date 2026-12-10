@@ -200,8 +200,9 @@ socket (run `pair pin` on the host).
 
 ### 5. The 100 MB upload limit, and chunk sizes
 
-Cloudflare's free plan caps a **request body** at 100 MB. Responses are not subject to the same cap,
-and WebSocket messages count as request bodies when they travel client → hub.
+Cloudflare's free plan caps a **request body** at 100 MB. Responses are not subject to the same cap.
+A WebSocket connection has its own edge limits rather than an HTTP body, so the safe rule is the
+same: keep every message well under 100 MB.
 
 What travels:
 
@@ -225,7 +226,9 @@ mid-upload. If a library's snapshot ever grows past the cap, the options are a p
 for the initial seed and keeping the tunnel for daily use.
 
 The client's own accepted message size stays at `MAX_MESSAGE`; it receives snapshots down the same
-100 MB-capped path, so the hub's cap is the one that matters.
+100 MB-capped path, so the hub's cap is the one that matters. If you add a Cloudflare Worker in
+front of the tunnel (Access alone is not a Worker), its WebSocket messages are capped at 32 MiB, so
+the hub's cap must stay below that instead.
 
 ## Verifying a tunnel
 
