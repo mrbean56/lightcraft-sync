@@ -168,10 +168,7 @@ async fn connect_within(
         .ok_or_else(|| Error::Unreachable(format!("{host}:{port} resolves to nothing")))?;
     let tcp = TcpStream::connect(addr).await.map_err(Error::Io)?;
     let _ = tcp.set_nodelay(true);
-    let tls = TlsConnector::from(client_config(pin, extra_roots)?)
-        .connect(server_name(host)?, tcp)
-        .await
-        .map_err(|e| Error::Tls(e.to_string()))?;
+    let tls = TlsConnector::from(client_config(pin, extra_roots)?).connect(server_name(host)?, tcp).await.map_err(|e| Error::Tls(e.to_string()))?;
     let fp = peer_fingerprint(&tls)?;
     let path = if path.is_empty() { WS_PATH } else { path };
     let url = format!("wss://{host}:{port}{path}");

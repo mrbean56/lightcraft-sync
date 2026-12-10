@@ -2,8 +2,9 @@
 //!
 //! One instance runs beside the library (CT 111): it holds the lease, the record log, the latest
 //! snapshot and a content-addressed file store, and speaks the protocol in `lightcraft-sync-proto`
-//! over TLS + WebSocket. Pairing is a QR token or a 6-digit SPAKE2 PIN; clients then authenticate
-//! every connection with an HMAC challenge. Admin commands (`pair`, `devices`, `revoke`, `status`)
+//! over TLS + WebSocket, or over plain WebSocket behind a TLS-terminating proxy or tunnel. Pairing
+//! is a QR token or a 6-digit SPAKE2 PIN; clients then authenticate every connection with an HMAC
+//! challenge. Admin commands (`pair`, `devices`, `revoke`, `status`)
 //! go through a 0600 unix socket in the data directory.
 //!
 //! The hub never parses ops: record lines and snapshots are stored opaquely.

@@ -10,8 +10,8 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use futures_util::{SinkExt, StreamExt};
 use lightcraft_sync::{Config, Hub, PinOutcome, TlsMode};
 use lightcraft_sync_proto::{
-    ClientMsg, DeviceId, DeviceKind, ErrorCode, FilePolicy, FileRef, HubMsg, PAIR_IDENTITY, PROTOCOL, PROTOCOL_MIN, PairLink, PairMethod, PairSide, Position,
-    Record, TrustMode, WS_PATH, device_proof, pair_mac, pin_verification_code,
+    ClientMsg, DeviceId, DeviceKind, ErrorCode, FilePolicy, FileRef, HubMsg, PAIR_IDENTITY, PROTOCOL, PROTOCOL_MIN, PairLink, PairMethod, PairSide,
+    Position, Record, TrustMode, WS_PATH, device_proof, pair_mac, pin_verification_code,
 };
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};

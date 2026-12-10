@@ -1,6 +1,6 @@
 [package]
 name = "lightcraft-sync-client"
-description = "Device-side network client for LightCraft sync: pairing, TLS pinning, the WebSocket session, lease keeper and file transfer"
+description = "Device-side network client for LightCraft sync: pairing, pinned or WebPKI TLS trust, the WebSocket session, lease keeper and file transfer"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

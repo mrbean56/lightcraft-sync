@@ -15,10 +15,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
 
 use lightcraft_sync_client::{ClientConfig, Event, PairedCredentials, SyncClient, TrustMode, pair_pin_trust, pair_qr_as};
-use lightcraft_sync_proto::WS_PATH;
 use lightcraft_sync_glue::credentials;
 use lightcraft_sync_glue::files::{self, Known};
 use lightcraft_sync_glue::{Action, AnnounceQueue, Glue, Local};
+use lightcraft_sync_proto::WS_PATH;
 use lightcraft_sync_proto::{DeviceKind, FilePolicy, FileRef, Position, Record};
 
 use crate::state::Dialog;
@@ -1448,7 +1448,8 @@ pub fn dialog_body(app: &mut LightcraftApp, ui: &mut egui::Ui, dlg: &mut Dialog)
                 if crate::widgets::text_button(ui, "syncTrustPinned", i18n::tr("Its own certificate"), *trust != "webpki").clicked() {
                     *trust = "pinned".into();
                 }
-                if crate::widgets::text_button(ui, "syncTrustWebpki", i18n::tr("Public certificate (proxy or tunnel)"), *trust == "webpki").clicked() {
+                if crate::widgets::text_button(ui, "syncTrustWebpki", i18n::tr("Public certificate (proxy or tunnel)"), *trust == "webpki").clicked()
+                {
                     *trust = "webpki".into();
                 }
             });

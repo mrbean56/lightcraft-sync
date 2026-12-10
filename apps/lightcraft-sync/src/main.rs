@@ -184,7 +184,10 @@ async fn serve(args: &[String]) -> Result<(), String> {
     let status = hub.admin(json!({ "cmd": "status" }));
     println!("hub {:?} listening on {}", status["name"].as_str().unwrap_or(""), hub.addr());
     if status["tls"] == "none" {
-        println!("transport: plain WebSocket at path {} — TLS is the proxy's (do not expose this port)", status["ws_path"].as_str().unwrap_or("/sync"));
+        println!(
+            "transport: plain WebSocket at path {} — TLS is the proxy's (do not expose this port)",
+            status["ws_path"].as_str().unwrap_or("/sync")
+        );
     } else {
         println!("transport: TLS with the hub's own certificate, WebSocket at {}", status["ws_path"].as_str().unwrap_or("/sync"));
     }
@@ -290,7 +293,12 @@ async fn admin_command(command: &str, args: &[String]) -> Result<(), String> {
 fn print_status(status: &Value) {
     println!("hub:        {}", status["name"].as_str().unwrap_or(""));
     println!("listen:     {}", status["listen"].as_str().unwrap_or(""));
-    println!("transport:  {} (websocket {}), pairing links trust {}", status["tls"].as_str().unwrap_or(""), status["ws_path"].as_str().unwrap_or(""), status["pair_trust"].as_str().unwrap_or(""));
+    println!(
+        "transport:  {} (websocket {}), pairing links trust {}",
+        status["tls"].as_str().unwrap_or(""),
+        status["ws_path"].as_str().unwrap_or(""),
+        status["pair_trust"].as_str().unwrap_or("")
+    );
     println!("fingerprint:{}", status["fingerprint"].as_str().unwrap_or(""));
     let head = &status["head"];
     println!("head:       seq {} checksum {:016x}", head["seq"].as_u64().unwrap_or(0), head["checksum"].as_u64().unwrap_or(0));

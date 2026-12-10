@@ -310,7 +310,10 @@ impl MobileSession {
             holder_is_us: snap.holder_is_us,
             read_only: snap.read_only || self.lock().is_read_only(),
             error: snap.error,
-            hub: creds.as_ref().map_or_else(String::new, |c| format!("{}:{}", c.host, c.port)),
+            hub: creds.as_ref().map_or_else(String::new, |c| {
+                let path = if c.ws_path() == lightcraft_sync_proto::WS_PATH { String::new() } else { format!(" {}", c.ws_path()) };
+                format!("{}:{}{path}", c.host, c.port)
+            }),
             device: creds.as_ref().map_or_else(String::new, |c| c.device.0.clone()),
         }
     }
@@ -335,9 +338,8 @@ impl MobileSession {
     ) -> Result<String, MobileError> {
         let dir = self.library.clone().ok_or_else(|| MobileError::Library("the demo library is not saved, so it can't be synced".into()))?;
         let path = if path.trim().is_empty() { lightcraft_sync_proto::WS_PATH } else { path.trim() };
-        let (creds, code) =
-            lightcraft_sync_client::pair_pin_trust(host, port, path, pin, trust, expected_fp, None, Some(DeviceKind::Phone))
-                .map_err(|e| MobileError::Library(e.to_string()))?;
+        let (creds, code) = lightcraft_sync_client::pair_pin_trust(host, port, path, pin, trust, expected_fp, None, Some(DeviceKind::Phone))
+            .map_err(|e| MobileError::Library(e.to_string()))?;
         credentials::save(&dir, &creds).map_err(MobileError::Library)?;
         Ok(code)
     }

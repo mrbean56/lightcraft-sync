@@ -24,8 +24,8 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use futures_util::{SinkExt, StreamExt};
 use lightcraft_sync_proto::{
     CAP_INDEX, CHUNK, ClientMsg, DEFAULT_PORT, DeviceId, DeviceInfo, DeviceKind, ErrorCode, FLOW_WINDOW, FilePolicy, FileRef, HubMsg, IDLE_MS,
-    LEASE_TTL_MS, LOCK_DELAY_MS, LeaseInfo, MAX_MESSAGE, PAIR_PIN_ATTEMPTS, PAIR_PIN_TTL_MS, PAIR_QR_TTL_MS, PROTOCOL, PROTOCOL_MIN, PairLink, PairMethod,
-    PairSide, Position, Record, TrustMode, WS_PATH, device_proof, is_preview, pair_mac, pin_verification_code,
+    LEASE_TTL_MS, LOCK_DELAY_MS, LeaseInfo, MAX_MESSAGE, PAIR_PIN_ATTEMPTS, PAIR_PIN_TTL_MS, PAIR_QR_TTL_MS, PROTOCOL, PROTOCOL_MIN, PairLink,
+    PairMethod, PairSide, Position, Record, TrustMode, WS_PATH, device_proof, is_preview, pair_mac, pin_verification_code,
 };
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};

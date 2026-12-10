@@ -717,7 +717,14 @@ mod tests {
 
     #[test]
     fn a_webpki_link_carries_the_mode_the_port_and_the_path() {
-        let link = PairLink { host: "hub.example.com".into(), port: WEBPKI_PORT, path: "/hub/sync".into(), token: "to ken".into(), trust: TrustMode::WebPki, fingerprint: None };
+        let link = PairLink {
+            host: "hub.example.com".into(),
+            port: WEBPKI_PORT,
+            path: "/hub/sync".into(),
+            token: "to ken".into(),
+            trust: TrustMode::WebPki,
+            fingerprint: None,
+        };
         let url = link.to_url();
         assert_eq!(url, "lcsync://hub.example.com:443/pair?t=to%20ken&trust=webpki&p=/hub/sync");
         assert_eq!(PairLink::parse(&url).unwrap(), link);

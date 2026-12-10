@@ -1,7 +1,9 @@
 //! The device-local pairing credentials: `<library>/.sync/credentials.json`, mode 0600.
 //!
 //! Never synced and never part of the catalog: losing it unpairs the device (the hub then has to
-//! pair it again).
+//! pair it again). The file also records how the hub's TLS is trusted (`trust`: `pinned` or
+//! `webpki`) and the WebSocket `path` when it is not `/sync`; both are optional, and a file written
+//! before they existed reads as a pinned hub on `/sync`, which is what it was.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
