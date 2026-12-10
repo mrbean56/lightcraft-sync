@@ -21,6 +21,8 @@ Assumed base (piece 4 owns `packaging/docker/compose.yml`):
 
 - the hub service is named **`hub`** (the overlays address it);
 - it publishes 7991 and does not use `network_mode: host` or an explicit `container_name`;
+- it is on the default compose network (if the base file uses a named one, the cloudflared overlay
+  must name the same network: `networks: [<name>]`);
 - the image is `ghcr.io/mrbean56/lightcraft-sync:<version>`, data volume at `/data`;
 - the entrypoint maps `LCS_DATA_DIR` / `LCS_LISTEN` / `LCS_NAME` (piece 5's table) to `serve` flags.
 
