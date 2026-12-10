@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
-  <Package Name="LightCraft Sync" Manufacturer="LightCraft Sync contributors" Version="$(var.Version)" UpgradeCode="229BB552-5EFD-479A-BA86-8CB6D926390C" Scope="perUserOrMachine" Compressed="yes" Language="1033">
+  <Package Name="LightCraft Sync" Manufacturer="LightCraft Sync contributors" Version="$(var.Version)" UpgradeCode="3F2A9C1E-6D4B-4E57-9A83-1C5B7D2E4F60" Scope="perUserOrMachine" Compressed="yes" Language="1033">
     <SummaryInformation Description="LightCraft Sync photo library and raw developer" Manufacturer="LightCraft Sync contributors" />
     <?include $(sys.SOURCEFILEDIR)install-policy.wxi?>
     <!-- Same-version upgrades let successive pre-releases of one X.Y.Z replace each other
@@ -15,15 +15,13 @@
     <Property Id="ARPHELPLINK" Value="https://github.com/mrbean56/lightcraft-sync/issues" />
 
     <StandardDirectory Id="ProgramFiles6432Folder">
-      <Directory Id="CraftSuiteFolder" Name="ArtCraft">
-        <Directory Id="INSTALLFOLDER" Name="LightCraft" />
-      </Directory>
+      <Directory Id="INSTALLFOLDER" Name="LightCraft Sync" />
     </StandardDirectory>
     <!-- The folder of the installed version (written by LightcraftApp), so an upgrade installs
          where the user chose instead of moving back to Program Files (issue #399). Searched into
          its own property: AppSearch would otherwise overwrite INSTALLFOLDER=... given to msiexec. -->
     <Property Id="PREVIOUSINSTALLFOLDER">
-      <RegistrySearch Id="PreviousInstallFolder" Root="HKLM" Key="Software\LightCraft" Name="InstallFolder" Type="raw" />
+      <RegistrySearch Id="PreviousInstallFolder" Root="HKLM" Key="Software\LightCraft Sync" Name="InstallFolder" Type="raw" />
     </Property>
     <!-- Older MSIs (including 0.5.0) only recorded the executable in App Paths. Type="file"
          without a FileSearch returns its containing directory. Keep the searches separate so
@@ -33,7 +31,7 @@
     </Property>
     <!-- That directory search doesn't check the executable exists, and when its unquoted path is
          gone it falls back to the text before the first space: a deleted
-         "C:\Program Files\LightCraft\lightcraft.exe" yields "C:\". Only use the folder when this
+         "C:\Program Files\LightCraft Sync\lightcraft.exe" yields "C:\". Only use the folder when this
          search, which does require lightcraft.exe, finds it too. -->
     <Property Id="LEGACYINSTALLEXE">
       <RegistrySearch Id="LegacyInstallExe" Root="HKLM" Key="Software\Microsoft\Windows\CurrentVersion\App Paths\lightcraft.exe" Type="file">
@@ -52,7 +50,7 @@
   <!--
     Interactive install UI: Welcome -> Destination Folder -> Ready to install -> progress ->
     "Completed" (Finish), with a "Launch LightCraft" checkbox (checked by default). Destination
-    Folder (issue #399) shows Program Files\LightCraft, or the installed version's folder on an
+    Folder (issue #399) shows Program Files\LightCraft Sync, or the installed version's folder on an
     upgrade; Change... browses, and a folder that can't be used (InvalidDirDlg) is refused before
     anything is installed. Failure and cancellation end on WiX's standard FatalError / UserExit
     dialogs instead of the completion page. Maintenance (running the MSI again, Repair/Remove from
@@ -163,8 +161,8 @@
         </File>
 
         <RegistryValue Root="HKMU" Key="Software\Microsoft\Windows\CurrentVersion\App Paths\lightcraft.exe" Value="[#LightcraftExe]" Type="string" />
-        <RegistryValue Root="HKMU" Key="Software\LightCraft" Name="InstallFolder" Value="[INSTALLFOLDER]" Type="string" />
-      <RegistryValue Root="HKMU" Key="Software\LightCraft" Name="InstallDir" Value="[INSTALLFOLDER]" Type="string" />
+        <RegistryValue Root="HKMU" Key="Software\LightCraft Sync" Name="InstallFolder" Value="[INSTALLFOLDER]" Type="string" />
+      <RegistryValue Root="HKMU" Key="Software\LightCraft Sync" Name="InstallDir" Value="[INSTALLFOLDER]" Type="string" />
       </Component>
 
       <Component Id="LightcraftCli">
