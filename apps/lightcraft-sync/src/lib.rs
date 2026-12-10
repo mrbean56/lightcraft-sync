@@ -17,7 +17,7 @@ pub mod qr;
 mod storage;
 mod tls;
 
-pub use hub::{ADMIN_SOCKET, Config, Hub, PinOutcome};
+pub use hub::{ADMIN_SOCKET, Config, Hub, PinOutcome, TlsMode};
 
 struct StderrLogger;
 

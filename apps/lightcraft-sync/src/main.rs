@@ -2,7 +2,8 @@
 //!
 //! ```text
 //! lightcraft-sync serve --data DIR [--listen 0.0.0.0:7991] [--name NAME]
-//! lightcraft-sync pair qr --data DIR [--host HOST]
+//!                       [--tls self-signed|none] [--ws-path PATH] [--pair-trust pinned|webpki]
+//! lightcraft-sync pair qr --data DIR [--host HOST] [--port PORT]
 //! lightcraft-sync pair pin --data DIR
 //! lightcraft-sync devices --data DIR
 //! lightcraft-sync revoke DEVICE --data DIR
@@ -17,7 +18,8 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use lightcraft_sync::qr;
-use lightcraft_sync::{ADMIN_SOCKET, Config, Hub};
+use lightcraft_sync::{ADMIN_SOCKET, Config, Hub, TlsMode};
+use lightcraft_sync_proto::TrustMode;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
@@ -81,14 +83,19 @@ fn usage() {
     eprintln!(
         "lightcraft-sync: LightCraft sync hub\n\n\
          USAGE:\n  \
-         lightcraft-sync serve --data DIR [--listen 0.0.0.0:7991] [--name NAME]\n  \
-         lightcraft-sync pair qr --data DIR [--host HOST]\n  \
+         lightcraft-sync serve --data DIR [--listen 0.0.0.0:7991] [--name NAME]\n    \
+         [--tls self-signed|none] [--ws-path PATH] [--pair-trust pinned|webpki]\n  \
+         lightcraft-sync pair qr --data DIR [--host HOST] [--port PORT]\n  \
          lightcraft-sync pair pin --data DIR\n  \
          lightcraft-sync devices --data DIR\n  \
          lightcraft-sync revoke DEVICE --data DIR\n  \
          lightcraft-sync status --data DIR\n  \
          lightcraft-sync gc --data DIR\n  \
-         lightcraft-sync --version"
+         lightcraft-sync --version\n\n\
+         --tls none serves plain WebSocket for a reverse proxy or tunnel that terminates TLS\n\
+         (keep it on a loopback or private address); --pair-trust webpki makes pairing links\n\
+         say the same, so devices check the public certificate of the hostname instead of\n\
+         pinning the hub's own."
     );
 }
 
@@ -98,6 +105,10 @@ struct Flags {
     listen: Option<SocketAddr>,
     name: Option<String>,
     host: Option<String>,
+    port: Option<u16>,
+    tls: Option<TlsMode>,
+    ws_path: Option<String>,
+    pair_trust: Option<TrustMode>,
     positional: Vec<String>,
 }
 
@@ -123,6 +134,25 @@ fn parse(args: &[String]) -> Result<Flags, String> {
                 i += 1;
                 flags.host = Some(args.get(i).ok_or("--host needs a host")?.clone());
             }
+            "--port" => {
+                i += 1;
+                let value = args.get(i).ok_or("--port needs a number")?;
+                flags.port = Some(value.parse().map_err(|e| format!("bad --port {value:?}: {e}"))?);
+            }
+            "--tls" => {
+                i += 1;
+                let value = args.get(i).ok_or("--tls needs self-signed or none")?;
+                flags.tls = Some(TlsMode::parse(value).ok_or_else(|| format!("bad --tls {value:?}: use self-signed or none"))?);
+            }
+            "--ws-path" => {
+                i += 1;
+                flags.ws_path = Some(args.get(i).ok_or("--ws-path needs a path")?.clone());
+            }
+            "--pair-trust" => {
+                i += 1;
+                let value = args.get(i).ok_or("--pair-trust needs pinned or webpki")?;
+                flags.pair_trust = Some(TrustMode::parse(value).ok_or_else(|| format!("bad --pair-trust {value:?}: use pinned or webpki"))?);
+            }
             other if other.starts_with("--") => return Err(format!("unknown flag {other}")),
             other => flags.positional.push(other.to_string()),
         }
@@ -141,12 +171,27 @@ async fn serve(args: &[String]) -> Result<(), String> {
     if let Some(name) = flags.name {
         config.name = name;
     }
+    if let Some(tls) = flags.tls {
+        config.tls = tls;
+    }
+    if let Some(path) = flags.ws_path {
+        config.ws_path = path;
+    }
+    if let Some(trust) = flags.pair_trust {
+        config.pair_trust = trust;
+    }
     let hub = Hub::start(config, &data).await.map_err(|e| format!("cannot start the hub: {e}"))?;
     let status = hub.admin(json!({ "cmd": "status" }));
     println!("hub {:?} listening on {}", status["name"].as_str().unwrap_or(""), hub.addr());
+    if status["tls"] == "none" {
+        println!("transport: plain WebSocket at path {} — TLS is the proxy's (do not expose this port)", status["ws_path"].as_str().unwrap_or("/sync"));
+    } else {
+        println!("transport: TLS with the hub's own certificate, WebSocket at {}", status["ws_path"].as_str().unwrap_or("/sync"));
+    }
     println!("certificate fingerprint: {}", hub.fingerprint());
+    println!("pairing links trust: {}", status["pair_trust"].as_str().unwrap_or("pinned"));
     println!("data: {}", hub.data_dir().display());
-    println!("pair a device: lightcraft-sync pair qr --data {}", data.display());
+    println!("pair a device: lightcraft-sync pair qr --data {} [--host HOST]", data.display());
     println!("Ctrl-C stops the hub.");
     tokio::signal::ctrl_c().await.map_err(|e| e.to_string())?;
     println!("shutting down…");
@@ -159,16 +204,16 @@ async fn pair(args: &[String]) -> Result<(), String> {
     let flags = parse(&args[1..])?;
     let data = flags.data.ok_or("pair needs --data DIR")?;
     match kind.as_str() {
-        "qr" => pair_qr(&data, flags.host).await,
+        "qr" => pair_qr(&data, flags.host, flags.port).await,
         "pin" => pair_pin(&data).await,
         other => Err(format!("pair takes qr or pin, not {other}")),
     }
 }
 
-async fn pair_qr(data: &Path, host: Option<String>) -> Result<(), String> {
+async fn pair_qr(data: &Path, host: Option<String>, port: Option<u16>) -> Result<(), String> {
     let host = host.unwrap_or_else(local_ip);
     let mut admin = Admin::connect(data).await?;
-    admin.send(&json!({ "cmd": "pair-qr", "host": host })).await?;
+    admin.send(&json!({ "cmd": "pair-qr", "host": host, "port": port })).await?;
     let answer = admin.receive().await?;
     if answer["ok"] != Value::Bool(true) {
         return Err(answer["error"].as_str().unwrap_or("pairing failed").to_string());
@@ -245,6 +290,7 @@ async fn admin_command(command: &str, args: &[String]) -> Result<(), String> {
 fn print_status(status: &Value) {
     println!("hub:        {}", status["name"].as_str().unwrap_or(""));
     println!("listen:     {}", status["listen"].as_str().unwrap_or(""));
+    println!("transport:  {} (websocket {}), pairing links trust {}", status["tls"].as_str().unwrap_or(""), status["ws_path"].as_str().unwrap_or(""), status["pair_trust"].as_str().unwrap_or(""));
     println!("fingerprint:{}", status["fingerprint"].as_str().unwrap_or(""));
     let head = &status["head"];
     println!("head:       seq {} checksum {:016x}", head["seq"].as_u64().unwrap_or(0), head["checksum"].as_u64().unwrap_or(0));

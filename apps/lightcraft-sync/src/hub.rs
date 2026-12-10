@@ -24,15 +24,17 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use futures_util::{SinkExt, StreamExt};
 use lightcraft_sync_proto::{
     CAP_INDEX, CHUNK, ClientMsg, DEFAULT_PORT, DeviceId, DeviceInfo, DeviceKind, ErrorCode, FLOW_WINDOW, FilePolicy, FileRef, HubMsg, IDLE_MS,
-    LEASE_TTL_MS, LOCK_DELAY_MS, LeaseInfo, MAX_MESSAGE, PAIR_PIN_ATTEMPTS, PAIR_PIN_TTL_MS, PAIR_QR_TTL_MS, PROTOCOL, PROTOCOL_MIN, PairMethod,
-    PairSide, Position, Record, device_proof, is_preview, pair_mac, pair_url, pin_verification_code,
+    LEASE_TTL_MS, LOCK_DELAY_MS, LeaseInfo, MAX_MESSAGE, PAIR_PIN_ATTEMPTS, PAIR_PIN_TTL_MS, PAIR_QR_TTL_MS, PROTOCOL, PROTOCOL_MIN, PairLink, PairMethod,
+    PairSide, Position, Record, TrustMode, WS_PATH, device_proof, is_preview, pair_mac, pin_verification_code,
 };
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::net::{TcpListener, TcpStream, UnixListener, UnixStream};
+use tokio::net::{TcpListener, UnixListener, UnixStream};
 use tokio::sync::{broadcast, mpsc, oneshot};
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, Response};
+use tokio_tungstenite::tungstenite::http::StatusCode;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 
 use crate::files::{self, valid_hash};
@@ -42,11 +44,48 @@ use crate::tls;
 
 pub const ADMIN_SOCKET: &str = "admin.sock";
 
+/// How the hub's listener speaks.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TlsMode {
+    /// The hub's own self-signed certificate (the default): clients pin its fingerprint.
+    #[default]
+    SelfSigned,
+    /// Plain WebSocket, no TLS: for a hub the operator exposes through a reverse proxy, a tunnel or
+    /// `tailscale serve`, which terminates TLS in front of it. It must stay on a loopback or private
+    /// address; devices are still authenticated by their pairing, never by the transport.
+    None,
+}
+
+impl TlsMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            TlsMode::SelfSigned => "self-signed",
+            TlsMode::None => "none",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<TlsMode> {
+        match s {
+            "self-signed" | "selfsigned" | "tls" => Some(TlsMode::SelfSigned),
+            "none" | "plain" | "off" => Some(TlsMode::None),
+            _ => None,
+        }
+    }
+}
+
 /// Hub timings. Production values come from the protocol constants; tests shrink them.
 #[derive(Clone, Debug)]
 pub struct Config {
     pub listen: SocketAddr,
     pub name: String,
+    /// The listener's TLS: its own certificate, or none behind a TLS-terminating proxy.
+    pub tls: TlsMode,
+    /// The WebSocket path clients ask for. A proxy routes this path here; the hub refuses any
+    /// other one.
+    pub ws_path: String,
+    /// What a pairing link tells a device to trust: the hub certificate it pins, or the public
+    /// certificate of the hostname the proxy answers on.
+    pub pair_trust: TrustMode,
     pub ttl: Duration,
     pub lock_delay: Duration,
     pub idle: Duration,
@@ -71,6 +110,9 @@ impl Default for Config {
         Config {
             listen: SocketAddr::from(([0, 0, 0, 0], DEFAULT_PORT)),
             name: "lightcraft".into(),
+            tls: TlsMode::SelfSigned,
+            ws_path: WS_PATH.to_string(),
+            pair_trust: TrustMode::Pinned,
             ttl: Duration::from_millis(LEASE_TTL_MS),
             lock_delay: Duration::from_millis(LOCK_DELAY_MS),
             idle: Duration::from_millis(IDLE_MS),
@@ -565,7 +607,7 @@ impl HubState {
             p.pin = Some(PinConfirm { key: key.clone(), client_msg, hub_msg: hub_msg.clone() });
         }
         let mac = pair_mac(&key, PairSide::Hub, &self.fingerprint_raw);
-        self.send(peer, HubMsg::PairPin { spake: STANDARD.encode(&hub_msg), mac });
+        self.send(peer, HubMsg::PairPin { spake: STANDARD.encode(&hub_msg), mac, id: Some(self.fingerprint.clone()) });
     }
 
     fn handle_pair_confirm(&mut self, peer: u64, mac: &str) {
@@ -1257,7 +1299,7 @@ impl HubState {
             "status" => self.admin_status(),
             "devices" => json!({ "ok": true, "devices": self.device_json() }),
             "revoke" => self.admin_revoke(request["device"].as_str().unwrap_or("")),
-            "pair-qr" => self.admin_pair_qr(request["host"].as_str().unwrap_or("")),
+            "pair-qr" => self.admin_pair_qr(request["host"].as_str().unwrap_or(""), request["port"].as_u64()),
             other => json!({ "ok": false, "error": format!("unknown command {other:?}") }),
         }
     }
@@ -1267,6 +1309,9 @@ impl HubState {
             "ok": true,
             "name": self.cfg.name,
             "listen": self.cfg.listen.to_string(),
+            "tls": self.cfg.tls.as_str(),
+            "ws_path": self.cfg.ws_path,
+            "pair_trust": self.cfg.pair_trust,
             "fingerprint": self.fingerprint,
             "head": self.store.head,
             "base": self.store.base,
@@ -1324,17 +1369,34 @@ impl HubState {
         json!({ "ok": true })
     }
 
-    fn admin_pair_qr(&mut self, host: &str) -> Value {
+    /// `host` (and `port`, when the proxy answers on another one than the hub listens on) is where
+    /// the device should reach the hub; the link carries what it must trust there.
+    fn admin_pair_qr(&mut self, host: &str, port: Option<u64>) -> Value {
         let host = if host.is_empty() { "127.0.0.1" } else { host };
         match pairing::token() {
             Ok(token) => {
                 self.qr_tokens.insert(token.clone(), Instant::now() + self.cfg.qr_ttl);
-                let url = pair_url(host, self.cfg.listen.port(), &token, &self.fingerprint);
+                let port = match port {
+                    Some(port) => match u16::try_from(port) {
+                        Ok(port) => port,
+                        Err(_) => return json!({ "ok": false, "error": format!("bad pairing port {port}") }),
+                    },
+                    None => self.cfg.listen.port(),
+                };
+                let link = PairLink {
+                    host: host.to_string(),
+                    port,
+                    path: self.cfg.ws_path.clone(),
+                    token: token.clone(),
+                    trust: self.cfg.pair_trust,
+                    fingerprint: (self.cfg.pair_trust == TrustMode::Pinned).then(|| self.fingerprint.clone()),
+                };
                 json!({
                     "ok": true,
-                    "url": url,
+                    "url": link.to_url(),
                     "token": token,
                     "fingerprint": self.fingerprint,
+                    "trust": self.cfg.pair_trust,
                     "expires_in": self.cfg.qr_ttl.as_secs(),
                 })
             }
@@ -1384,13 +1446,27 @@ impl Hub {
         tls::install_crypto_provider();
         fs::create_dir_all(&data_dir)?;
         let _ = fs::set_permissions(&data_dir, fs::Permissions::from_mode(0o700));
+        // The identity is the hub's certificate even when it does not terminate TLS itself: PIN
+        // pairing binds it, and a WebPKI client checks the hub's pairing MAC against it.
         let identity = tls::ensure_identity(&data_dir)?;
         let store = Store::open(&data_dir)?;
         let listener = TcpListener::bind(config.listen).await?;
         let addr = listener.local_addr()?;
         let mut config = config;
         config.listen = addr;
-        let acceptor = tokio_rustls::TlsAcceptor::from(tls::server_config(&identity)?);
+        if config.ws_path.trim().is_empty() {
+            config.ws_path = WS_PATH.to_string();
+        }
+        if !config.ws_path.starts_with('/') {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, format!("the websocket path {:?} must start with /", config.ws_path)));
+        }
+        if config.tls == TlsMode::None && !private_address(addr.ip()) {
+            log::warn!("the hub serves plain WebSocket on {addr}: keep it on a loopback or private address and put the TLS proxy in front");
+        }
+        let acceptor = match config.tls {
+            TlsMode::SelfSigned => Some(tokio_rustls::TlsAcceptor::from(tls::server_config(&identity)?)),
+            TlsMode::None => None,
+        };
         let fingerprint = identity.fingerprint.clone();
         let state = Arc::new(Mutex::new(HubState::new(config, store, fingerprint.clone(), identity.fingerprint_raw)));
         let (shutdown, _) = broadcast::channel::<()>(1);
@@ -1437,7 +1513,12 @@ impl Hub {
     }
 }
 
-async fn accept_loop(state: Arc<Mutex<HubState>>, listener: TcpListener, acceptor: tokio_rustls::TlsAcceptor, mut shutdown: broadcast::Receiver<()>) {
+async fn accept_loop(
+    state: Arc<Mutex<HubState>>,
+    listener: TcpListener,
+    acceptor: Option<tokio_rustls::TlsAcceptor>,
+    mut shutdown: broadcast::Receiver<()>,
+) {
     loop {
         tokio::select! {
             _ = shutdown.recv() => break,
@@ -1446,9 +1527,12 @@ async fn accept_loop(state: Arc<Mutex<HubState>>, listener: TcpListener, accepto
                     let state = state.clone();
                     let acceptor = acceptor.clone();
                     tokio::spawn(async move {
-                        match acceptor.accept(tcp).await {
-                            Ok(tls) => serve_conn(state, tls).await,
-                            Err(e) => log::info!("TLS handshake failed: {e}"),
+                        match acceptor {
+                            Some(acceptor) => match acceptor.accept(tcp).await {
+                                Ok(tls) => serve_conn(state, tls).await,
+                                Err(e) => log::info!("TLS handshake failed: {e}"),
+                            },
+                            None => serve_conn(state, tcp).await,
                         }
                     });
                 }
@@ -1461,10 +1545,29 @@ async fn accept_loop(state: Arc<Mutex<HubState>>, listener: TcpListener, accepto
     }
 }
 
-async fn serve_conn(state: Arc<Mutex<HubState>>, tls: tokio_rustls::server::TlsStream<TcpStream>) {
-    let max_frame = lock(&state).cfg.max_frame;
+async fn serve_conn<S>(state: Arc<Mutex<HubState>>, stream: S)
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+{
+    let (max_frame, want_path) = {
+        let st = lock(&state);
+        (st.cfg.max_frame, st.cfg.ws_path.clone())
+    };
     let config = WebSocketConfig::default().max_message_size(Some(max_frame)).max_frame_size(Some(max_frame));
-    let ws: WebSocketStream<tokio_rustls::server::TlsStream<TcpStream>> = match tokio_tungstenite::accept_async_with_config(tls, Some(config)).await {
+    // The proxy routes one path here; a handshake asking for another is refused (and a proxy that
+    // forwards everything still leaves one address where only the sync WebSocket answers).
+    #[allow(clippy::result_large_err)] // tungstenite's own refusal type, returned once per bad handshake
+    let check_path = move |req: &Request, response: Response| -> Result<Response, ErrorResponse> {
+        if req.uri().path() == want_path.as_str() {
+            Ok(response)
+        } else {
+            log::info!("WebSocket handshake for {} refused: this hub serves {want_path}", req.uri().path());
+            let mut refusal = ErrorResponse::new(Some(format!("this hub serves {want_path}")));
+            *refusal.status_mut() = StatusCode::NOT_FOUND;
+            Err(refusal)
+        }
+    };
+    let ws: WebSocketStream<S> = match tokio_tungstenite::accept_hdr_async_with_config(stream, check_path, Some(config)).await {
         Ok(ws) => ws,
         Err(e) => {
             log::info!("WebSocket handshake failed: {e}");
@@ -1759,6 +1862,15 @@ fn lock(state: &Arc<Mutex<HubState>>) -> MutexGuard<'_, HubState> {
 }
 
 // ---- time helpers ---------------------------------------------------------------------------
+
+/// Whether an address is one the hub may serve plain WebSocket on without exposing the protocol to
+/// the network: loopback, RFC 1918, link-local, or a unique-local IPv6.
+fn private_address(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(ip) => ip.is_loopback() || ip.is_private() || ip.is_link_local(),
+        std::net::IpAddr::V6(ip) => ip.is_loopback() || (ip.segments()[0] & 0xfe00) == 0xfc00 || (ip.segments()[0] & 0xffc0) == 0xfe80,
+    }
+}
 
 fn unix_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
