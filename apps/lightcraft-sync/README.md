@@ -45,9 +45,72 @@ index.json                     library path -> {sha256, size}, as announced by t
 files/ab/cd/<sha256>           file content (two-level directories)
 files/tmp/<sha256>             partial uploads, resumed after a reconnect
 admin.sock                     0600 unix socket for the CLI
+admin.json                     0600 administrator password hash and optional TOTP secret
 ```
 
 Every file is replaced by temp + fsync + rename; a record batch is `Ack`ed only after its fsync.
+
+## Admin web UI
+
+`serve` also runs a small server-rendered HTTP admin interface, by default on `127.0.0.1:7990`
+(next to the sync listener on 7991):
+
+```sh
+lightcraft-sync serve --data /var/lib/lightcraft-sync --listen 0.0.0.0:7991 \
+    --admin-listen 0.0.0.0:7990
+```
+
+Pages: **dashboard** (head position, index and blob counts, storage used, lease holder, devices
+online), **pairing** (a QR code for the real `lcsync://` URI, and a 6-digit SPAKE2 PIN with the
+verification code), **devices** (list, rename, revoke), **lease** (show, force-release), **storage**
+(usage and an online clean-up), **logs** (recent hub log lines, newest first), **settings** (read-only
+effective configuration) and **account** (password change, TOTP enrollment). Everything is plain
+HTML with a little inline CSS/JS — no node build step, no external asset.
+
+**Authentication.** There is one administrator account. Its password is hashed with argon2id in
+`admin.json` (0600); sessions live in memory and survive as an `HttpOnly`, `SameSite=Strict` cookie
+(restarting the hub signs every browser out). Every POST carries a per-session CSRF token; the login
+and setup forms use a one-request token cookie as well, and a request whose `Origin` names another
+host is refused. Five failed logins from one address in five minutes lock that address for a minute.
+TOTP (RFC 6238, SHA-1, 6 digits, 30 s) is optional: Account ▸ Set up two-factor shows the QR code,
+and the authenticator code is then required at sign-in.
+
+**First run.** With no account yet, the hub prints a one-time setup token in its log (and on
+stdout); open `/setup`, paste it and choose the password. Or set the first password in the
+environment before the first start:
+
+```sh
+LCS_ADMIN_PASSWORD='…' lightcraft-sync serve --data /var/lib/lightcraft-sync
+```
+
+`LCS_ADMIN_PASSWORD` is read only while `admin.json` does not exist; it never changes an existing
+account (change that on the Account page).
+
+| Setting | CLI flag | Environment variable |
+|---|---|---|
+| Admin listener (or `off`) | `--admin-listen 127.0.0.1:7990` | `LCS_ADMIN_LISTEN` |
+| `Secure` on the cookies | `--admin-secure-cookies` | `LCS_ADMIN_SECURE_COOKIES=1` |
+| First-run password | — | `LCS_ADMIN_PASSWORD` |
+
+From a library, the same settings are `Config::admin: Option<AdminConfig>` (`listen`,
+`secure_cookies`, `session_ttl`, `gc_grace`, `initial_password`); `None` disables the UI.
+
+**Revoking is a protocol-level cut.** The Devices page calls the same hub operation as
+`lightcraft-sync revoke`: the device's secret is deleted, its live connections receive a final
+`Error { BadProof }` and are closed, the file and record streams stop, and a reconnect with the old
+secret is refused.
+
+**TLS.** The admin UI is plain HTTP, meant for `127.0.0.1` or a trusted LAN; it does not speak the
+sync protocol and needs no certificate. To reach it from outside, put it behind a TLS reverse proxy
+or tunnel, forward the client's `Host` (the pairing page builds the `lcsync://` URI from it and
+defaults to the sync port), and start the hub with `--admin-secure-cookies`. Never publish 7990
+directly. The sync listener keeps its pinned self-signed certificate.
+
+**Online clean-up.** Storage ▸ Run clean-up removes content no index path references any more (a
+deleted or moved file's old bits). It is safe while the hub serves: the referenced set is read under
+the state lock before and after the directory walk, and a blob written in the last ten minutes is
+kept, because a finished upload lands in `files/` a moment before its path reaches the index.
+Partial uploads in `files/tmp` are never touched. The `gc` subcommand remains for a stopped hub.
 
 ## Pairing
 
@@ -140,11 +203,15 @@ Docker and other install methods are stubbed in the root README.
 
 ## Tests
 
-`cargo test -p lightcraft-sync` runs unit tests (QR/PNG, protocol) and `tests/it/main.rs`: an
-in-process hub with a TLS client that pins the certificate, covering QR and PIN pairing (including
-wrong PIN and the attempt limit), auth failure, lease grant/deny/renew/expiry + lock delay, idle and
-prompt handover, force-take with `LeaseLost`/`StaleEpoch`, fan-out to two replicas, catch-up,
-snapshot fallback, resumable file transfer, hub restart, and the admin socket.
+`cargo test -p lightcraft-sync` runs unit tests (QR/PNG, protocol, argon2/TOTP/base32, the online
+clean-up) and `tests/it/main.rs`: an in-process hub with a TLS client that pins the certificate,
+covering QR and PIN pairing (including wrong PIN and the attempt limit), auth failure, lease
+grant/deny/renew/expiry + lock delay, idle and prompt handover, force-take with
+`LeaseLost`/`StaleEpoch`, fan-out to two replicas, catch-up, snapshot fallback, resumable file
+transfer, hub restart, the admin socket, web-UI rename/revoke/force-release and online clean-up
+against a live store. `tests/webui/main.rs` drives the admin HTTP interface with a one-request HTTP
+client: first-run setup token, login and its rate limit, cookie flags, CSRF on every POST, the pages,
+QR/PIN pairing and the clean-up button.
 
 ## Notes
 
