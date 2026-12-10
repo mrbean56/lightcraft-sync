@@ -1,0 +1,6 @@
+# XcodeGen writes both of these; regenerate from project.yml.
+LightCraftSync.xcodeproj/
+LightCraftSync/Info.plist
+
+# Produced by scripts/build-ios-xcframework.sh (large, and Mac-only).
+Frameworks/
