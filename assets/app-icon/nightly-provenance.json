@@ -1,0 +1,37 @@
+{
+  "title": "LightCraft Sync Nightly deep-background icons",
+  "author": "LightCraft Sync contributors",
+  "license": "MIT OR Apache-2.0",
+  "inputs": [
+    {
+      "path": "assets/app-icon/hicolor/256x256/apps/io.github.mrbean56.lightcraftsync.png",
+      "sha256": "609f397e0459052f1fed5a56c10055c182d6860614c88f9d237b85f0c4e4be4b",
+      "purpose": "full-bleed 256 px master"
+    },
+    {
+      "path": "assets/app-icon/lightcraft-macos-512.png",
+      "sha256": "d4815794563fc751601b7e14d280cba13f4973fb0eb184a6d858dba5c3ea141c",
+      "purpose": "padded macOS 512 px master"
+    },
+    {
+      "path": "assets/app-icon/lightcraft.ico",
+      "sha256": "5a8f0ec139d519e04afdcb00951aca856231c54bfcbd52b61d56fc13ebe14e39",
+      "purpose": "the nine committed full-bleed frames"
+    },
+    {
+      "path": "assets/app-icon/lightcraft.icns",
+      "sha256": "0476ec08b16eba4217cf3c830a40ea9febf76e64bd532717056d35dfc0fa8848",
+      "purpose": "the committed padded macOS frames"
+    }
+  ],
+  "method": {
+    "kind": "original code-generated derivative of this fork's placeholder icon",
+    "palette": {
+      "field": "#0f5f6b",
+      "paper": "#f3eee2",
+      "ink": "#e8a33d"
+    },
+    "nightly_field": "#0a4048",
+    "note": "packaging/nightly-icons.py recolours only the field; the paper, ink and alpha are kept."
+  }
+}

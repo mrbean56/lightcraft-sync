@@ -1,0 +1,20 @@
+[package]
+name = "lightcraft-sync-glue"
+description = "UI-free glue between the LightCraft sync client's events and the engine: catch-up, lease UX decisions, conflict copies and the file announcements"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+lightcraft-sync-proto = { workspace = true }
+lightcraft-sync-client = { workspace = true }
+lightcraft-catalog = { workspace = true }
+sha2 = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+log = { workspace = true }
+
+
+[lints]
+workspace = true

@@ -1,0 +1,29 @@
+[package]
+name = "lightcraft-sync-client"
+description = "Device-side network client for LightCraft sync: pairing, TLS pinning, the WebSocket session, lease keeper and file transfer"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+lightcraft-sync-proto = { workspace = true }
+tokio = { workspace = true }
+tokio-rustls = { workspace = true }
+rustls = { workspace = true }
+tokio-tungstenite = { workspace = true }
+spake2 = { workspace = true }
+hmac = { workspace = true }
+base64 = { workspace = true }
+sha2 = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+log = { workspace = true }
+futures-util = { version = "0.3", default-features = false, features = ["sink"] }
+
+[dev-dependencies]
+rcgen = { workspace = true }
+tokio = { workspace = true }
+
+[lints]
+workspace = true

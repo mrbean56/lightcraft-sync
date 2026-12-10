@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">LightCraft Sync</string>
+    <string name="import_into_lightcraft">Import into LightCraft</string>
+    <string name="edit_in_lightcraft">Edit in LightCraft</string>
+</resources>
