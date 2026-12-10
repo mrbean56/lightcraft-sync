@@ -39,7 +39,9 @@ if [ -n "${BINARY:-}" ]; then
     # A binary someone else built (the release workflow's static musl one): package it as is.
     [ -x "$BINARY" ] || { echo "BINARY=$BINARY is not executable" >&2; exit 1; }
     echo "packaging ${BINARY} as ${version} for ${target}"
-    install -m 0755 "$BINARY" dist/native/lightcraft-sync
+    # The release pipeline passes the staging path itself, so copying would be self-to-self.
+    [ "$(readlink -f "$BINARY")" = "$(readlink -f dist/native/lightcraft-sync)" ] \
+        || install -m 0755 "$BINARY" dist/native/lightcraft-sync
 else
     echo "building lightcraft-sync ${version} for ${target}"
     cargo build --release --locked -p lightcraft-sync --target "$target"
