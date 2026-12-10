@@ -1,0 +1,24 @@
+[Unit]
+Description=LightCraft sync hub
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=lightcraft
+Group=lightcraft
+ExecStart=/usr/local/bin/lightcraft-sync serve --data /var/lib/lightcraft-sync --listen 0.0.0.0:7991 --name lightcraft-sync
+Restart=on-failure
+RestartSec=5s
+
+# The data directory holds the library replica and every device secret.
+UMask=0077
+ReadWritePaths=/var/lib/lightcraft-sync
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+NoNewPrivileges=true
+LimitNOFILE=8192
+
+[Install]
+WantedBy=multi-user.target

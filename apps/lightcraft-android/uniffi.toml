@@ -1,0 +1,5 @@
+# UniFFI bindings of the `lightcraft_android` library.
+
+[bindings.kotlin]
+package_name = "io.github.mrbean56.lightcraftsync.core"
+cdylib_name = "lightcraft_android"

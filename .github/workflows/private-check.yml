@@ -1,0 +1,19 @@
+name: Private content check
+
+# The public tree must never carry a private address, host, person or secret. This runs the same
+# gate as a contributor does locally (scripts/check-private.sh).
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check-private:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash scripts/check-private.sh
