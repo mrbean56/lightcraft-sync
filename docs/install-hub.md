@@ -175,7 +175,7 @@ The hub reads these; a command-line flag wins over the environment.
 | `LCS_DATA` | none (required) | Data directory: certificate, `devices.json`, `records.log`, `snapshot.*`, `index.json`, `files/`, `admin.sock` |
 | `LCS_LISTEN` | `0.0.0.0:7991` | Sync listen address |
 | `LCS_NAME` | `lightcraft-sync` | Name shown to clients and in `status` |
-| `LCS_ADMIN_LISTEN` | `127.0.0.1:7990` | Admin web UI listener, provided by the web UI piece; the hub ignores it until then |
+| `LCS_ADMIN_LISTEN` | `127.0.0.1:7990` | Admin web UI listener; `off` disables the UI |
 | `PUID` / `PGID` | `1000` / `1000` | Docker only: UID/GID the hub runs as |
 
 ## Backup and upgrades

@@ -84,6 +84,9 @@ impl Roots {
         let mut best: Option<(usize, String)> = None;
         for (label, root) in self.entries() {
             let Some(rest) = strip_root(path, root) else { continue };
+            // A portable path crosses to devices that only split on '/': Windows' '\' would stay
+            // inside one name there.
+            let rest = rest.replace('\\', "/");
             if best.as_ref().is_none_or(|(len, _)| root.len() > *len) {
                 best = Some((root.len(), format!("{label}{rest}")));
             }
@@ -391,6 +394,13 @@ mod tests {
         assert_eq!(strip_root("/library/a", "/lib"), None);
         assert_eq!(strip_root("/lib", "/lib/"), Some(""));
         assert_eq!(strip_root("/a", ""), None);
+    }
+
+    #[test]
+    fn a_windows_path_becomes_a_portable_path_with_forward_slashes() {
+        let roots = Roots::new("C:\\Library").with("SDCARD", "D:\\card");
+        assert_eq!(roots.portable_path("C:\\Library\\Originals\\a.jpg").as_deref(), Some("@LIB/Originals/a.jpg"));
+        assert_eq!(roots.portable_path("D:\\card\\DCIM\\b.jpg").as_deref(), Some("@SDCARD/DCIM/b.jpg"));
     }
 
     #[test]
