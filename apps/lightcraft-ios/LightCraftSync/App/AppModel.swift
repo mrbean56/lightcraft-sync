@@ -44,7 +44,7 @@ final class AppModel: ObservableObject {
             engine = opened
             libraryProblem = opened.problem
             network.start { [weak self] online, unmetered in
-                Task { @MainActor [weak self] in
+                Task { @MainActor in
                     guard let self, let engine = self.engine else { return }
                     engine.perform {
                         $0.syncSetUnmetered(unmetered: unmetered)
@@ -83,7 +83,8 @@ final class AppModel: ObservableObject {
     func backgroundCatchUp() async -> Bool {
         guard let engine else { return false }
         guard await engine.query({ $0.syncPaired() }) else { return true }
-        try? await engine.run { try $0.syncStart(deviceName: Self.deviceName, files: "previews") }
+        let name = Self.deviceName
+        try? await engine.run { try $0.syncStart(deviceName: name, files: "previews") }
         engine.perform {
             $0.syncSetForeground(foreground: true, editing: false)
             $0.syncNudge()
@@ -149,7 +150,7 @@ final class AppModel: ObservableObject {
             let report = try await engine.run { try $0.import(paths: paths, moveFiles: true, importDuplicates: false) }
             show(importSummary(report))
         } catch {
-            show("Import failed: \(error.localizedDescription)")
+            show("Import failed: \(engineErrorText(error))")
         }
         // whatever was not moved into the library (duplicates, failures) is tidied up
         for path in paths {
@@ -182,7 +183,8 @@ final class AppModel: ObservableObject {
     private func resumeSync() async {
         guard let engine else { return }
         guard await engine.query({ $0.syncPaired() }) else { return }
-        try? await engine.run { try $0.syncStart(deviceName: Self.deviceName, files: "previews") }
+        let name = Self.deviceName
+        try? await engine.run { try $0.syncStart(deviceName: name, files: "previews") }
         engine.perform {
             $0.syncSetForeground(foreground: true, editing: false)
             $0.syncNudge()
@@ -201,13 +203,15 @@ final class AppModel: ObservableObject {
     /// Pair by scanning the hub's QR code (`lcsync://…`); the URL's fingerprint pins the certificate.
     func pairQR(url: String) async throws {
         guard let engine else { throw MobileError.Library(message: "the library is still opening") }
-        try await engine.run { try $0.syncPairQr(url: url, deviceName: Self.deviceName) }
+        let name = Self.deviceName
+        try await engine.run { try $0.syncPairQr(url: url, deviceName: name) }
         await afterPairing()
     }
 
     private func afterPairing() async {
         guard let engine else { return }
-        try? await engine.run { try $0.syncStart(deviceName: Self.deviceName, files: "previews") }
+        let name = Self.deviceName
+        try? await engine.run { try $0.syncStart(deviceName: name, files: "previews") }
         engine.perform { $0.syncSetForeground(foreground: true, editing: false) }
         await refreshPhotos()
         await refreshSync()

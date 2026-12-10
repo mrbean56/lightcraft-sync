@@ -142,7 +142,7 @@ struct SyncView: View {
                     pin: pin.trimmingCharacters(in: .whitespaces)
                 )
             } catch {
-                self.error = error.localizedDescription
+                self.error = engineErrorText(error)
             }
             busy = false
         }
@@ -155,7 +155,7 @@ struct SyncView: View {
             do {
                 try await model.pairQR(url: url)
             } catch {
-                self.error = error.localizedDescription
+                self.error = engineErrorText(error)
             }
             busy = false
         }

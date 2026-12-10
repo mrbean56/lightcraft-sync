@@ -41,7 +41,7 @@ final class EngineCore: @unchecked Sendable {
                     _ = session.setMemoryBudget(megabytes: 512)
                     continuation.resume(returning: EngineCore(session: session, libraryDir: library, problem: nil))
                 } catch {
-                    continuation.resume(returning: EngineCore(session: MobileSession.demo(), libraryDir: library, problem: error.localizedDescription))
+                    continuation.resume(returning: EngineCore(session: MobileSession.demo(), libraryDir: library, problem: engineErrorText(error)))
                 }
             }
         }

@@ -19,10 +19,12 @@ OUT="$APP/Frameworks/LightCraftCore.xcframework"
 LIB=liblightcraft_android.a
 
 PROFILE=release
-CARGO_FLAGS=(--release)
+# bash 3.2 on macOS cannot expand an empty array under `set -u`, so this stays a string and is
+# split on purpose (it is either "" or "--release").
+CARGO_FLAGS="--release"
 if [ "${1:-}" = "--debug" ]; then
     PROFILE=debug
-    CARGO_FLAGS=()
+    CARGO_FLAGS=""
 fi
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/target}"
 
@@ -34,7 +36,7 @@ fi
 # Device and simulator slices (the simulator's arm64 and Intel are one fat archive).
 for target in aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios; do
     echo "==> cargo build $target"
-    cargo build "${CARGO_FLAGS[@]}" -p lightcraft-android --target "$target"
+    cargo build $CARGO_FLAGS -p lightcraft-android --target "$target"
 done
 
 DEVICE_LIB="$CARGO_TARGET_DIR/aarch64-apple-ios/$PROFILE/$LIB"
@@ -56,12 +58,17 @@ fi
 
 rm -rf "$OUT"
 mkdir -p "$APP/Frameworks" "$CARGO_TARGET_DIR/ios-sim-fat"
+# only the C header and the module map go into the XCFramework's Headers (not the Swift file)
+HEADERS="$CARGO_TARGET_DIR/ios-headers"
+rm -rf "$HEADERS"
+mkdir -p "$HEADERS"
+cp "$GEN/lightcraft_androidFFI.h" "$GEN/module.modulemap" "$HEADERS/"
 echo "==> lipo the simulator slices"
 lipo -create "$SIM_ARM_LIB" "$SIM_X86_LIB" -output "$CARGO_TARGET_DIR/ios-sim-fat/$LIB"
 echo "==> xcodebuild -create-xcframework"
 xcodebuild -create-xcframework \
-    -library "$DEVICE_LIB" -headers "$GEN" \
-    -library "$CARGO_TARGET_DIR/ios-sim-fat/$LIB" -headers "$GEN" \
+    -library "$DEVICE_LIB" -headers "$HEADERS" \
+    -library "$CARGO_TARGET_DIR/ios-sim-fat/$LIB" -headers "$HEADERS" \
     -output "$OUT"
 
 echo

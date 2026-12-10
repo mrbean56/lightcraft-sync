@@ -48,7 +48,7 @@ final class EditorModel: ObservableObject, Identifiable {
         do {
             try await engine.run { try $0.openPhoto(id: photoID) }
         } catch {
-            self.error = error.localizedDescription
+            self.error = engineErrorText(error)
             return
         }
         app?.setEditing(true)
@@ -98,7 +98,7 @@ final class EditorModel: ObservableObject, Identifiable {
             }
             if let ui = rendered.uiImage { image = ui }
         } catch {
-            if image == nil { self.error = error.localizedDescription }
+            if image == nil { self.error = engineErrorText(error) }
         }
     }
 

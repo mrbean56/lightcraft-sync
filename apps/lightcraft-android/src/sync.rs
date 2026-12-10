@@ -331,7 +331,8 @@ impl MobileSession {
     pub(crate) fn pair_qr_now(&self, url: &str, device_name: &str) -> Result<(), MobileError> {
         let dir = self.library.clone().ok_or_else(|| MobileError::Library("the demo library is not saved, so it can't be synced".into()))?;
         let name = if device_name.trim().is_empty() { "Phone".to_string() } else { device_name.trim().to_string() };
-        let creds = lightcraft_sync_client::pair_qr_as(url.trim(), Some(name), Some(DeviceKind::Phone)).map_err(|e| MobileError::Library(e.to_string()))?;
+        let creds =
+            lightcraft_sync_client::pair_qr_as(url.trim(), Some(name), Some(DeviceKind::Phone)).map_err(|e| MobileError::Library(e.to_string()))?;
         credentials::save(&dir, &creds).map_err(MobileError::Library)
     }
 
