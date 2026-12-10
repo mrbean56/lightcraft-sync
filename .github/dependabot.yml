@@ -1,13 +1,12 @@
 version: 2
 updates:
-  # Maintain Rust / Cargo dependencies
+  # One grouped PR a week for Cargo: the workspace has hundreds of crates and one PR per crate is
+  # unmanageable. Cargo.lock changes invalidate the CI cache, so weekly keeps the cold builds rare.
   - package-ecosystem: "cargo"
     directory: "/"
     schedule:
-      interval: "daily"
-      time: "06:00"
-      timezone: "America/New_York"
-    # Consolidate updates into a single PR rather than one PR per crate
+      interval: "weekly"
+    open-pull-requests-limit: 5
     groups:
       cargo-dependencies:
         patterns:
@@ -15,16 +14,27 @@ updates:
     commit-message:
       prefix: "chore(deps)"
 
-  # Maintain GitHub Actions workflows
+  # Pinned actions and the workflows that use them.
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
-      interval: "daily"
-      time: "06:00"
-      timezone: "America/New_York"
+      interval: "weekly"
     groups:
       actions:
         patterns:
           - "*"
     commit-message:
       prefix: "ci(deps)"
+
+  # The Android app's Gradle build (AGP, Kotlin, Compose, JNA).
+  - package-ecosystem: "gradle"
+    directory: "/apps/lightcraft-android/android"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 4
+    groups:
+      gradle-dependencies:
+        patterns:
+          - "*"
+    commit-message:
+      prefix: "chore(android-deps)"

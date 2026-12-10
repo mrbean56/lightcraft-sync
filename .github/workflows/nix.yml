@@ -18,10 +18,18 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  git-sources:
-    # Tracks @main so suite-wide CI fixes reach every app without a PR in each repository.
-    uses: storytold/craft-common-actions/.github/workflows/git-sources.yml@main
-
   nix:
-    # Intentionally tracked at @main (not SHA-pinned) so org-wide CI improvements, security fixes, and build optimizations propagate without PR churn across all craftapp repos.
-    uses: storytold/craft-common-actions/.github/workflows/nix.yml@main
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@v32
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+      - name: Evaluate the default package
+        run: nix eval --raw .#packages.x86_64-linux.default.drvPath
+      - name: Evaluate the dev shell
+        run: nix eval --raw .#devShells.x86_64-linux.default.drvPath

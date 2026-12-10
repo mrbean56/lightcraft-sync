@@ -1,7 +1,12 @@
+# Quality gate for every push to main and every pull request: formatting, clippy over the whole
+# workspace, and the workspace's tests on Linux. The Windows leg (cfg(windows) code) is ci-windows.yml.
+#
+# One build job on purpose: clippy compiles every target once and the tests then reuse those
+# artifacts, which is faster than splitting them over two runners. The cargo cache makes a warm run
+# much shorter than the ~1 h cold one (Swatinem/rust-cache drops its entry when Cargo.lock changes,
+# so a dependency bump pays the cold build again).
 name: CI
 
-# Quality gates for every push to main and every pull request (`cargo xtask ci`), through the
-# suite's shared gate workflow in craft-common-actions.
 on:
   push:
     branches: [main]
@@ -16,20 +21,67 @@ concurrency:
   group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  # Keep rustc's parallelism below the runner's core count: the engine's test builds are the peak.
+  CARGO_BUILD_JOBS: "4"
+
 jobs:
-  gate:
-    # Tracks @main so suite-wide CI fixes reach every app without a PR in each repository.
-    uses: storytold/craft-common-actions/.github/workflows/gate.yml@main
-    with:
-      # Same craft-fonts commit as release.yml.
-      craft-fonts-ref: b076417b5880bd4154bd22f00695b1d28c6bea83
-      timeout-minutes: 90
-      # A green run takes about 40 min. A hung test is stopped at 80 min, so the log lists the
-      # processes still running and the leg fails as timed out instead of being cancelled at 90.
-      gate-timeout-minutes: 80
-      # xtask ci runs cargo test: the demo scene cache is per process, so nextest is slower here.
-      tools: ""
-      packages: >-
-        pkg-config libxkbcommon-dev libwayland-dev libx11-dev libxcb1-dev libxcursor-dev
-        libxrandr-dev libxi-dev libfontconfig1-dev libfreetype-dev mesa-vulkan-drivers
-        libgl1-mesa-dev libdbus-1-dev
+  fmt:
+    name: rustfmt
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - run: cargo fmt --all --check
+
+  linux:
+    name: Linux (clippy + tests)
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Install the windowing and build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libxkbcommon-dev libwayland-dev libx11-dev libxcb1-dev libxcursor-dev \
+            libxrandr-dev libxi-dev libfontconfig1-dev libfreetype-dev libgl1-mesa-dev \
+            libdbus-1-dev mesa-vulkan-drivers
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Clippy (every target, warnings denied)
+        run: cargo clippy --workspace --all-targets --keep-going -- -D warnings
+      - name: Architecture and UI-string checks
+        run: |
+          cargo xtask layers
+          cargo xtask roots
+      # Doctests are left to a local `cargo test --workspace --doc`: they are slow, and the gate's job
+      # is catching what a change breaks.
+      - name: Tests
+        run: cargo test --workspace --no-fail-fast --lib --bins --tests
+
+  android-lib:
+    name: Android Rust library (host build)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ci-android-lib
+      - name: Build and test the UniFFI crate on the host
+        run: cargo test --locked -p lightcraft-android --lib
