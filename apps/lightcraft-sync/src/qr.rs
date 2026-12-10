@@ -10,6 +10,51 @@ use qrcode::types::Color;
 const QUIET: usize = 4;
 const PNG_SCALE: usize = 8;
 
+/// Host and port the pairing QR advertises for `--public-url` / `LCS_PUBLIC_URL`.
+///
+/// Accepts `https://host[:port][/path]` (port 443), `http://…` (80), or a bare `host[:port]`
+/// (443). An IPv6 literal keeps its brackets so the result can be formatted back into the
+/// `host:port` authority of [`lightcraft_sync_proto::pair_url`].
+pub fn public_target(url: &str) -> Result<(String, u16), String> {
+    let url = url.trim();
+    if url.is_empty() {
+        return Err("the public URL is empty".into());
+    }
+    let (scheme, rest) = match url.split_once("://") {
+        Some((scheme, rest)) => (scheme.to_ascii_lowercase(), rest),
+        None => ("https".to_string(), url),
+    };
+    let default_port = match scheme.as_str() {
+        "https" => 443,
+        "http" => 80,
+        other => return Err(format!("unsupported public URL scheme {other:?}: use http:// or https://")),
+    };
+    let authority = rest.split('/').next().unwrap_or_default();
+    if authority.is_empty() {
+        return Err("the public URL has no host".into());
+    }
+    if authority.contains('@') {
+        return Err("the public URL must not carry a user name".into());
+    }
+    let (host, port) = if let Some(after_bracket) = authority.strip_prefix('[') {
+        let (host, tail) = after_bracket.split_once(']').ok_or("unterminated IPv6 host in the public URL")?;
+        let port = match tail.strip_prefix(':') {
+            Some(port) => port.parse().map_err(|_| format!("bad port {port:?} in the public URL"))?,
+            None if tail.is_empty() => default_port,
+            None => return Err(format!("unexpected {tail:?} after the IPv6 host")),
+        };
+        (format!("[{host}]"), port)
+    } else if let Some((host, port)) = authority.rsplit_once(':') {
+        (host.to_string(), port.parse().map_err(|_| format!("bad port {port:?} in the public URL"))?)
+    } else {
+        (authority.to_string(), default_port)
+    };
+    if host.is_empty() {
+        return Err("the public URL has no host".into());
+    }
+    Ok((host, port))
+}
+
 pub fn terminal(url: &str) -> io::Result<String> {
     let code = QrCode::new(url.as_bytes()).map_err(io::Error::other)?;
     Ok(code.render::<qrcode::render::unicode::Dense1x2>().quiet_zone(true).build())
@@ -137,5 +182,21 @@ mod tests {
         assert_eq!(&png[png.len() - 8..png.len() - 4], b"IEND");
         assert!(svg("lcsync://x").unwrap().starts_with("<svg"));
         assert!(terminal("lcsync://x").unwrap().contains('█') || terminal("lcsync://x").unwrap().contains('▀'));
+    }
+
+    #[test]
+    fn public_url_becomes_the_qr_authority() {
+        assert_eq!(public_target("https://sync.example.com").unwrap(), ("sync.example.com".into(), 443));
+        assert_eq!(public_target("https://sync.example.com/").unwrap(), ("sync.example.com".into(), 443));
+        assert_eq!(public_target("https://sync.example.com:8443/pair").unwrap(), ("sync.example.com".into(), 8443));
+        assert_eq!(public_target("http://sync.example.com").unwrap(), ("sync.example.com".into(), 80));
+        assert_eq!(public_target("sync.example.com:9443").unwrap(), ("sync.example.com".into(), 9443));
+        assert_eq!(public_target("[2001:db8::1]:443").unwrap(), ("[2001:db8::1]".into(), 443));
+        assert_eq!(public_target("[2001:db8::1]").unwrap(), ("[2001:db8::1]".into(), 443));
+        assert!(public_target("").is_err());
+        assert!(public_target("ftp://sync.example.com").is_err());
+        assert!(public_target("https://").is_err());
+        assert!(public_target("https://user@example.com").is_err());
+        assert!(public_target("https://sync.example.com:notaport").is_err());
     }
 }

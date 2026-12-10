@@ -61,6 +61,10 @@ pub struct Config {
     /// Largest WebSocket message accepted (a snapshot can be tens of MB). Defaults to the
     /// protocol's [`MAX_MESSAGE`], which the client also uses.
     pub max_frame: usize,
+    /// Public host and port a pairing QR advertises when the hub is reached through a tunnel
+    /// (`--public-url` / `LCS_PUBLIC_URL`), e.g. `("sync.example.com", 443)`. `None` keeps the
+    /// address the `pair qr` command guesses on the LAN.
+    pub public_url: Option<(String, u16)>,
     /// Test hook: every upload chunk write takes at least this long, standing in for the copy
     /// test's HDD. Zero in production.
     pub disk_pause: Duration,
@@ -80,6 +84,7 @@ impl Default for Config {
             handover_wait: Duration::from_secs(10),
             chunk: CHUNK,
             max_frame: MAX_MESSAGE,
+            public_url: None,
             disk_pause: Duration::ZERO,
         }
     }
@@ -1257,7 +1262,7 @@ impl HubState {
             "status" => self.admin_status(),
             "devices" => json!({ "ok": true, "devices": self.device_json() }),
             "revoke" => self.admin_revoke(request["device"].as_str().unwrap_or("")),
-            "pair-qr" => self.admin_pair_qr(request["host"].as_str().unwrap_or("")),
+            "pair-qr" => self.admin_pair_qr(request["host"].as_str().unwrap_or(""), request["port"].as_u64().and_then(|p| u16::try_from(p).ok())),
             other => json!({ "ok": false, "error": format!("unknown command {other:?}") }),
         }
     }
@@ -1274,6 +1279,8 @@ impl HubState {
             "snapshot": self.store.snapshot.is_some(),
             "files": self.store.files.files(FilePolicy::Full).len(),
             "epoch": self.store.epoch,
+            "public_url": self.cfg.public_url.as_ref().map(|(host, port)| format!("{host}:{port}")),
+            "max_message": self.cfg.max_frame,
             "lease": self.lease_info(),
             "devices": self.device_json(),
         })
@@ -1324,12 +1331,18 @@ impl HubState {
         json!({ "ok": true })
     }
 
-    fn admin_pair_qr(&mut self, host: &str) -> Value {
-        let host = if host.is_empty() { "127.0.0.1" } else { host };
+    fn admin_pair_qr(&mut self, host: &str, port: Option<u16>) -> Value {
+        // An empty host means "the address this hub advertises": the tunnel's public host when one
+        // is configured, the loopback address otherwise (the CLI fills in the LAN guess).
+        let (host, port) = match (host.is_empty(), &self.cfg.public_url) {
+            (false, _) => (host.to_string(), port.unwrap_or(self.cfg.listen.port())),
+            (true, Some((public_host, public_port))) => (public_host.clone(), port.unwrap_or(*public_port)),
+            (true, None) => ("127.0.0.1".to_string(), port.unwrap_or(self.cfg.listen.port())),
+        };
         match pairing::token() {
             Ok(token) => {
                 self.qr_tokens.insert(token.clone(), Instant::now() + self.cfg.qr_ttl);
-                let url = pair_url(host, self.cfg.listen.port(), &token, &self.fingerprint);
+                let url = pair_url(&host, port, &token, &self.fingerprint);
                 json!({
                     "ok": true,
                     "url": url,
@@ -1392,6 +1405,13 @@ impl Hub {
         config.listen = addr;
         let acceptor = tokio_rustls::TlsAcceptor::from(tls::server_config(&identity)?);
         let fingerprint = identity.fingerprint.clone();
+        if let Some((host, port)) = &config.public_url {
+            log::info!(
+                "public URL: {host}:{port} — pairing QRs advertise it; a TLS-terminating tunnel (Tailscale Serve/Funnel, Cloudflare) needs the client's public-certificate trust mode"
+            );
+        } else {
+            log::info!("public URL: none (pairing QRs use the LAN address; see docs/tunnels.md)");
+        }
         let state = Arc::new(Mutex::new(HubState::new(config, store, fingerprint.clone(), identity.fingerprint_raw)));
         let (shutdown, _) = broadcast::channel::<()>(1);
         let tasks = vec![

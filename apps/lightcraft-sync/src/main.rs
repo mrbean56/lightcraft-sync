@@ -82,13 +82,17 @@ fn usage() {
         "lightcraft-sync: LightCraft sync hub\n\n\
          USAGE:\n  \
          lightcraft-sync serve --data DIR [--listen 0.0.0.0:7991] [--name NAME]\n  \
-         lightcraft-sync pair qr --data DIR [--host HOST]\n  \
+         \x20               [--public-url URL] [--max-message SIZE]\n  \
+         lightcraft-sync pair qr --data DIR [--host HOST] [--port PORT]\n  \
          lightcraft-sync pair pin --data DIR\n  \
          lightcraft-sync devices --data DIR\n  \
          lightcraft-sync revoke DEVICE --data DIR\n  \
          lightcraft-sync status --data DIR\n  \
          lightcraft-sync gc --data DIR\n  \
-         lightcraft-sync --version"
+         lightcraft-sync --version\n\n\
+         Environment (a flag wins):\n  \
+         LCS_PUBLIC_URL    public hostname/port a pairing QR advertises, e.g. https://sync.example.com\n  \
+         LCS_MAX_MESSAGE   largest WebSocket message, e.g. 95MiB (Cloudflare's free plan caps a body at 100 MB)"
     );
 }
 
@@ -98,6 +102,9 @@ struct Flags {
     listen: Option<SocketAddr>,
     name: Option<String>,
     host: Option<String>,
+    port: Option<u16>,
+    public_url: Option<String>,
+    max_message: Option<String>,
     positional: Vec<String>,
 }
 
@@ -123,6 +130,19 @@ fn parse(args: &[String]) -> Result<Flags, String> {
                 i += 1;
                 flags.host = Some(args.get(i).ok_or("--host needs a host")?.clone());
             }
+            "--port" => {
+                i += 1;
+                let value = args.get(i).ok_or("--port needs a number")?;
+                flags.port = Some(value.parse().map_err(|e| format!("bad --port {value:?}: {e}"))?);
+            }
+            "--public-url" => {
+                i += 1;
+                flags.public_url = Some(args.get(i).ok_or("--public-url needs a URL")?.clone());
+            }
+            "--max-message" => {
+                i += 1;
+                flags.max_message = Some(args.get(i).ok_or("--max-message needs a size")?.clone());
+            }
             other if other.starts_with("--") => return Err(format!("unknown flag {other}")),
             other => flags.positional.push(other.to_string()),
         }
@@ -140,6 +160,13 @@ async fn serve(args: &[String]) -> Result<(), String> {
     }
     if let Some(name) = flags.name {
         config.name = name;
+    }
+    if let Some(public_url) = flags.public_url.or_else(|| env("LCS_PUBLIC_URL")) {
+        let (host, port) = qr::public_target(&public_url)?;
+        config.public_url = Some((host, port));
+    }
+    if let Some(size) = flags.max_message.or_else(|| env("LCS_MAX_MESSAGE")) {
+        config.max_frame = parse_size(&size)?;
     }
     let hub = Hub::start(config, &data).await.map_err(|e| format!("cannot start the hub: {e}"))?;
     let status = hub.admin(json!({ "cmd": "status" }));
@@ -159,16 +186,27 @@ async fn pair(args: &[String]) -> Result<(), String> {
     let flags = parse(&args[1..])?;
     let data = flags.data.ok_or("pair needs --data DIR")?;
     match kind.as_str() {
-        "qr" => pair_qr(&data, flags.host).await,
+        "qr" => pair_qr(&data, flags.host, flags.port).await,
         "pin" => pair_pin(&data).await,
         other => Err(format!("pair takes qr or pin, not {other}")),
     }
 }
 
-async fn pair_qr(data: &Path, host: Option<String>) -> Result<(), String> {
-    let host = host.unwrap_or_else(local_ip);
+async fn pair_qr(data: &Path, host: Option<String>, port: Option<u16>) -> Result<(), String> {
+    // Without --host the hub decides: its configured public URL (a tunnel) or, when it has none,
+    // the LAN address this process sees. The admin socket answers one request per connection.
+    let (host, port) = match host {
+        Some(host) => (host, port),
+        None => {
+            let mut probe = Admin::connect(data).await?;
+            match admin_public_url(&mut probe).await? {
+                Some((host, public_port)) => (host, port.or(Some(public_port))),
+                None => (local_ip(), port),
+            }
+        }
+    };
     let mut admin = Admin::connect(data).await?;
-    admin.send(&json!({ "cmd": "pair-qr", "host": host })).await?;
+    admin.send(&json!({ "cmd": "pair-qr", "host": host, "port": port })).await?;
     let answer = admin.receive().await?;
     if answer["ok"] != Value::Bool(true) {
         return Err(answer["error"].as_str().unwrap_or("pairing failed").to_string());
@@ -245,6 +283,9 @@ async fn admin_command(command: &str, args: &[String]) -> Result<(), String> {
 fn print_status(status: &Value) {
     println!("hub:        {}", status["name"].as_str().unwrap_or(""));
     println!("listen:     {}", status["listen"].as_str().unwrap_or(""));
+    if let Some(public_url) = status["public_url"].as_str() {
+        println!("public URL: {public_url}");
+    }
     println!("fingerprint:{}", status["fingerprint"].as_str().unwrap_or(""));
     let head = &status["head"];
     println!("head:       seq {} checksum {:016x}", head["seq"].as_u64().unwrap_or(0), head["checksum"].as_u64().unwrap_or(0));
@@ -308,6 +349,51 @@ fn local_ip() -> String {
         .unwrap_or_else(|_| "127.0.0.1".to_string())
 }
 
+/// An environment variable that is set and not blank.
+fn env(name: &str) -> Option<String> {
+    std::env::var(name).ok().filter(|value| !value.trim().is_empty())
+}
+
+/// Parse `--max-message` / `LCS_MAX_MESSAGE`: bytes, with an optional `Ki`/`Mi`/`Gi` (1024) or
+/// `K`/`M`/`G` (1000) suffix. Behind Cloudflare's free plan a request body is capped at 100 MB,
+/// so the hub's largest accepted message must stay under 100M there.
+fn parse_size(text: &str) -> Result<usize, String> {
+    let lower = text.trim().to_ascii_lowercase();
+    // `KiB`/`MiB`/`GB` are tolerated: the `B` is optional noise after the unit.
+    let lower = lower.strip_suffix('b').unwrap_or(&lower);
+    let (digits, factor) = if let Some(d) = lower.strip_suffix("ki") {
+        (d, 1024usize)
+    } else if let Some(d) = lower.strip_suffix("mi") {
+        (d, 1 << 20)
+    } else if let Some(d) = lower.strip_suffix("gi") {
+        (d, 1 << 30)
+    } else if let Some(d) = lower.strip_suffix('k') {
+        (d, 1000)
+    } else if let Some(d) = lower.strip_suffix('m') {
+        (d, 1_000_000)
+    } else if let Some(d) = lower.strip_suffix('g') {
+        (d, 1_000_000_000)
+    } else {
+        (lower, 1)
+    };
+    let number: usize = digits.trim().parse().map_err(|_| format!("bad size {text:?}: use bytes, 95MiB or 100M"))?;
+    let bytes = number.checked_mul(factor).ok_or_else(|| format!("size {text:?} is too large"))?;
+    if bytes == 0 {
+        return Err("size must be more than zero".into());
+    }
+    Ok(bytes)
+}
+
+/// The hub's configured public URL from `status`, split back into host and port.
+async fn admin_public_url(admin: &mut Admin) -> Result<Option<(String, u16)>, String> {
+    admin.send(&json!({ "cmd": "status" })).await?;
+    let status = admin.receive().await?;
+    let Some(url) = status["public_url"].as_str() else { return Ok(None) };
+    let (host, port) = url.rsplit_once(':').ok_or_else(|| format!("the hub's public URL {url:?} has no port"))?;
+    let port = port.parse().map_err(|_| format!("the hub's public URL {url:?} has no usable port"))?;
+    Ok(Some((host.to_string(), port)))
+}
+
 struct Admin {
     reader: BufReader<OwnedReadHalf>,
     writer: OwnedWriteHalf,
@@ -345,5 +431,22 @@ impl Admin {
         let mut line = String::new();
         self.reader.read_line(&mut line).await.map_err(|e| e.to_string())?;
         serde_json::from_str(&line).map_err(|e| format!("bad answer from the hub: {e}"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_size;
+
+    #[test]
+    fn sizes_take_optional_suffixes() {
+        assert_eq!(parse_size("1048576"), Ok(1 << 20));
+        assert_eq!(parse_size("1MiB"), Ok(1 << 20));
+        assert_eq!(parse_size("95Mi"), Ok(95 * (1 << 20)));
+        assert_eq!(parse_size("100M"), Ok(100_000_000));
+        assert_eq!(parse_size("2GiB"), Ok(2 << 30));
+        assert!(parse_size("0").is_err());
+        assert!(parse_size("12wat").is_err());
+        assert!(parse_size("").is_err());
     }
 }
