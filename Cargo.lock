@@ -4836,6 +4836,7 @@ dependencies = [
  "log",
  "rcgen",
  "rustls",
+ "rustls-pemfile",
  "serde",
  "serde_json",
  "sha2",
@@ -4843,6 +4844,7 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tokio-tungstenite",
+ "webpki-roots",
 ]
 
 [[package]]

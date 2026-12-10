@@ -7,22 +7,34 @@
 //!
 //! # Pairing
 //!
-//! TLS is pinned to the hub certificate's SHA-256 (of the DER), so a hub is trusted only because
-//! pairing said so; there is no PKI. Two ways in:
+//! The hub's TLS endpoint is trusted one of two ways ([`TrustMode`], carried by the pairing link
+//! and kept in [`PairedCredentials`]):
 //!
-//! * **QR** — [`pair_qr`] takes `lcsync://host:port/pair?t=TOKEN&fp=FINGERPRINT`, where the token
-//!   is one-time and `fp` is 64 lowercase hex characters. The TLS pin is that fingerprint, and the
-//!   hub answers [`lightcraft_sync_proto::HubMsg::Paired`] with this device's id and secret.
+//! * **Pinned** (default): the SHA-256 of the hub certificate's DER. A hub is trusted only because
+//!   pairing said so; there is no PKI.
+//! * **WebPKI**: a normal certificate for the hostname, because a reverse proxy, tunnel or web
+//!   server terminates TLS in front of the hub (which listens plain WebSocket on a private port).
+//!
+//! Two ways in:
+//!
+//! * **QR** — [`pair_qr`] takes a link ([`PairLink`]): `lcsync://host:port/pair?t=TOKEN&fp=FINGERPRINT`
+//!   for a pinned hub, `lcsync://host/pair?t=TOKEN&trust=webpki` behind a proxy (plus `&p=PATH` when
+//!   the hub serves another WebSocket path). The token is one-time; the hub answers
+//!   [`lightcraft_sync_proto::HubMsg::Paired`] with this device's id and secret.
 //! * **PIN** — [`pair_pin`] runs SPAKE2 (symmetric, `Identity::new(b"lightcraft-sync/1")`,
 //!   password = the 6-digit PIN bytes) inside the TLS channel, so an eavesdropper that does not
 //!   already hold the hub certificate fingerprint gains exactly one PIN guess per connection.
 //!   The hub proves itself with `HMAC-SHA256(key, b"confirm-hub" ‖ fp)` and the device answers
-//!   `HMAC-SHA256(key, b"confirm-client" ‖ fp)`, where `fp` is the raw 32-byte certificate hash.
-//!   When the caller already knows the fingerprint it is passed as `expected_fp` and pinned; when
-//!   not, any certificate is accepted for the TLS handshake and the SPAKE2 MAC authenticates the
-//!   hub instead. Both sides then show the same short **verification code**, computed by
-//!   [`lightcraft_sync_proto::pin_verification_code`] as the first 8 hex characters of
-//!   `SHA-256(fp ‖ client SPAKE2 message ‖ hub SPAKE2 message)`.
+//!   `HMAC-SHA256(key, b"confirm-client" ‖ fp)`, where `fp` is the raw 32-byte hub identity hash: the
+//!   certificate's in pinned mode, the hash the hub sends in `PairPin` in WebPKI mode (where the
+//!   certificate belongs to the proxy). When the caller already knows the fingerprint it is passed
+//!   as `expected_fp` and pinned; when not, any certificate is accepted for the TLS handshake and
+//!   the SPAKE2 MAC authenticates the hub instead. Both sides then show the same short
+//!   **verification code**, computed by [`lightcraft_sync_proto::pin_verification_code`] as the
+//!   first 8 hex characters of `SHA-256(fp ‖ client SPAKE2 message ‖ hub SPAKE2 message)`.
+//!
+//! Whatever the transport mode, the *device* is authenticated by its pairing: a hub that trusts no
+//! certificate it should not still refuses every connection without a paired device key.
 //!
 //! # Session
 //!
@@ -58,13 +70,14 @@ use spake2::{Ed25519Group, Identity, Password, Spake2};
 use tokio_tungstenite::tungstenite::Message;
 
 use lightcraft_sync_proto::{
-    ClientMsg, DeviceId, DeviceInfo, DeviceKind, ErrorCode, FilePolicy, FileRef, HubMsg, LeaseInfo, PairMethod, Position, Record,
+    ClientMsg, DeviceId, DeviceInfo, DeviceKind, ErrorCode, FilePolicy, FileRef, HubMsg, LeaseInfo, PairLink, PairMethod, Position, Record, WS_PATH,
     pin_verification_code,
 };
 
 use net::Pin;
 
 pub use client::{DOWNLOAD_BATCH, SyncClient, UPLOAD_BATCH, UploadStats};
+pub use lightcraft_sync_proto::TrustMode;
 
 /// The hub and this device, as pairing left them. The app persists this (desktop: a 0600 file;
 /// Android: Keystore-wrapped storage) and passes it to [`SyncClient::start`].
@@ -72,11 +85,40 @@ pub use client::{DOWNLOAD_BATCH, SyncClient, UPLOAD_BATCH, UploadStats};
 pub struct PairedCredentials {
     pub host: String,
     pub port: u16,
-    /// Lowercase hex of the hub certificate's SHA-256 (of the DER); the TLS pin.
+    /// The WebSocket path the hub serves; empty means `/sync`. A reverse proxy may route another
+    /// one (the pairing link's `p=` parameter).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub path: String,
+    /// How the hub's TLS endpoint is trusted. Files written before this field existed have no
+    /// value and read as [`TrustMode::Pinned`], which is what they were.
+    #[serde(default)]
+    pub trust: TrustMode,
+    /// Lowercase hex of the hub certificate's SHA-256 (of the DER): the TLS pin in pinned mode
+    /// (the same value as the hub's identity hash). Empty for a WebPKI hub paired by QR; PIN
+    /// pairing records the hub identity hash the hub sent.
     pub fingerprint: String,
     pub device: DeviceId,
     /// Base64 32-byte device secret; the app must keep it secret.
     pub secret: String,
+}
+
+impl PairedCredentials {
+    /// The path a connection opens, `/sync` when the credentials predate the field.
+    pub fn ws_path(&self) -> &str {
+        if self.path.is_empty() { WS_PATH } else { &self.path }
+    }
+
+    /// What the transport accepts: the pinned certificate in pinned mode, a WebPKI certificate for
+    /// `host` in WebPKI mode.
+    fn pin(&self) -> Result<Pin, Error> {
+        match self.trust {
+            TrustMode::Pinned => match net::unhex32(&self.fingerprint) {
+                Some(pin) => Ok(Pin::Pinned(pin)),
+                None => Err(Error::Fingerprint("credentials hold no 32-byte fingerprint".into())),
+            },
+            TrustMode::WebPki => Ok(Pin::WebPki),
+        }
+    }
 }
 
 impl std::fmt::Debug for PairedCredentials {
@@ -85,6 +127,8 @@ impl std::fmt::Debug for PairedCredentials {
         f.debug_struct("PairedCredentials")
             .field("host", &self.host)
             .field("port", &self.port)
+            .field("path", &self.ws_path())
+            .field("trust", &self.trust)
             .field("fingerprint", &self.fingerprint)
             .field("device", &self.device)
             .field("secret", &"<redacted>")
@@ -224,7 +268,7 @@ impl std::error::Error for Error {
     }
 }
 
-/// Pair by scanning the hub's QR code (`lcsync://host:port/pair?t=TOKEN&fp=FINGERPRINT`).
+/// Pair by scanning the hub's QR code ([`PairLink`]).
 pub fn pair_qr(url: &str) -> Result<PairedCredentials, Error> {
     pair_qr_as(url, None, None)
 }
@@ -255,13 +299,30 @@ pub fn pair_pin_as(
     name: Option<String>,
     kind: Option<DeviceKind>,
 ) -> Result<(PairedCredentials, String), Error> {
+    pair_pin_trust(host, port, WS_PATH, pin, TrustMode::Pinned, expected_fp, name, kind)
+}
+
+/// PIN pairing with an explicit trust mode and WebSocket path: a hub behind a reverse proxy or
+/// tunnel listens plain on a private port and is reached as `wss://host[:port]/path` with a WebPKI
+/// certificate ([`TrustMode::WebPki`]). `expected_fp` only applies to a pinned hub.
+#[allow(clippy::too_many_arguments)]
+pub fn pair_pin_trust(
+    host: &str,
+    port: u16,
+    path: &str,
+    pin: &str,
+    trust: TrustMode,
+    expected_fp: Option<&str>,
+    name: Option<String>,
+    kind: Option<DeviceKind>,
+) -> Result<(PairedCredentials, String), Error> {
     let expected = match expected_fp {
         Some(fp) => Some(net::unhex32(fp).ok_or_else(|| Error::Fingerprint("expected_fp is not 64 hex characters".into()))?),
         None => None,
     };
     let name = name.unwrap_or_else(default_name);
     let kind = kind.unwrap_or(DeviceKind::Desktop);
-    blocking(pin_flow(host, port, pin, expected, name, kind))?
+    blocking(pin_flow(host, port, path, pin, trust, expected, name, kind))?
 }
 
 /// SHA-256 of a file, as lowercase hex (the file-transfer hash).
@@ -289,63 +350,22 @@ fn blocking<F: std::future::Future>(future: F) -> Result<F::Output, Error> {
 struct QrPair {
     host: String,
     port: u16,
+    path: String,
     token: String,
+    trust: TrustMode,
     fingerprint: [u8; 32],
 }
 
+/// The link checked against the transport rules (the fields [`QrPair`] needs).
 fn parse_pair_url(url: &str) -> Result<QrPair, Error> {
-    let rest = url.trim().strip_prefix("lcsync://").ok_or_else(|| Error::Protocol("pairing URL must start with lcsync://".into()))?;
-    let (authority, query) = rest.split_once('?').ok_or_else(|| Error::Protocol("pairing URL has no query".into()))?;
-    let (authority, path) = authority.split_once('/').ok_or_else(|| Error::Protocol("pairing URL has no path".into()))?;
-    if path.trim_end_matches('/') != "pair" {
-        return Err(Error::Protocol(format!("unexpected pairing path /{path}")));
-    }
-    let (host, port) = split_host_port(authority)?;
-    let mut token = None;
-    let mut fingerprint = None;
-    for pair in query.split('&') {
-        match pair.split_once('=') {
-            Some(("t", v)) => token = Some(percent_decode(v)),
-            Some(("fp", v)) => fingerprint = Some(v.to_string()),
-            _ => {}
-        }
-    }
-    let token = token.ok_or_else(|| Error::Protocol("pairing URL has no token".into()))?;
-    let fingerprint = fingerprint.ok_or_else(|| Error::Protocol("pairing URL has no fp".into()))?;
-    let fingerprint = net::unhex32(&fingerprint).ok_or_else(|| Error::Fingerprint("pairing URL's fp is not 64 hex characters".into()))?;
-    Ok(QrPair { host, port, token, fingerprint })
-}
-
-fn split_host_port(authority: &str) -> Result<(String, u16), Error> {
-    let (host, port) = if let Some(rest) = authority.strip_prefix('[') {
-        let (host, tail) = rest.split_once(']').ok_or_else(|| Error::Protocol("unterminated IPv6 host".into()))?;
-        let port = tail.strip_prefix(':').ok_or_else(|| Error::Protocol("pairing URL has no port".into()))?;
-        (host.to_string(), port)
-    } else {
-        let (h, p) = authority.rsplit_once(':').ok_or_else(|| Error::Protocol("pairing URL has no port".into()))?;
-        (h.to_string(), p)
+    let link = PairLink::parse(url).map_err(Error::Protocol)?;
+    let fingerprint = match (link.trust, link.fingerprint) {
+        (TrustMode::Pinned, Some(hex)) => net::unhex32(&hex).ok_or_else(|| Error::Fingerprint("pairing URL's fp is not 64 hex characters".into()))?,
+        // WebPKI: no certificate to pin; the hostname's certificate is what TLS checks
+        (TrustMode::WebPki, _) => [0u8; 32],
+        (TrustMode::Pinned, None) => return Err(Error::Fingerprint("pairing URL has no fp".into())),
     };
-    let port: u16 = port.parse().map_err(|_| Error::Protocol(format!("bad port {port:?} in pairing URL")))?;
-    Ok((host, port))
-}
-
-fn percent_decode(s: &str) -> String {
-    let bytes = s.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%'
-            && i + 2 < bytes.len()
-            && let Ok(b) = u8::from_str_radix(&s[i + 1..i + 3], 16)
-        {
-            out.push(b);
-            i += 3;
-            continue;
-        }
-        out.push(bytes[i]);
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
+    Ok(QrPair { host: link.host, port: link.port, path: link.path, token: link.token, trust: link.trust, fingerprint })
 }
 
 /// Hostname for the hub's device list; the app can override it with `pair_*_as`.
@@ -358,13 +378,31 @@ fn default_name() -> String {
 }
 
 async fn qr_flow(parsed: QrPair, name: String, kind: DeviceKind) -> Result<PairedCredentials, Error> {
-    let (ws, fp) = net::connect(&parsed.host, parsed.port, Pin::Pinned(parsed.fingerprint)).await?;
+    let pin = match parsed.trust {
+        TrustMode::Pinned => Pin::Pinned(parsed.fingerprint),
+        TrustMode::WebPki => Pin::WebPki,
+    };
+    let (ws, fp) = net::connect(&parsed.host, parsed.port, &parsed.path, pin).await?;
     let (mut sink, mut stream) = ws.split();
     send(&mut sink, &ClientMsg::Pair { pair: PairMethod::Qr { token: parsed.token.clone() }, name, kind }).await?;
     loop {
         match next(&mut stream, &mut sink).await? {
             HubMsg::Paired { device, secret } => {
-                return Ok(PairedCredentials { host: parsed.host, port: parsed.port, fingerprint: net::hex(&fp), device, secret });
+                // a pinned link records the certificate it pinned; a WebPKI one records what the
+                // proxy presented, for information only (it is re-checked by the roots each time)
+                let fingerprint = match parsed.trust {
+                    TrustMode::Pinned => net::hex(&fp),
+                    TrustMode::WebPki => String::new(),
+                };
+                return Ok(PairedCredentials {
+                    host: parsed.host,
+                    port: parsed.port,
+                    path: if parsed.path == WS_PATH { String::new() } else { parsed.path },
+                    trust: parsed.trust,
+                    fingerprint,
+                    device,
+                    secret,
+                });
             }
             HubMsg::Error { message, .. } => {
                 return Err(Error::Protocol(format!("hub refused the pairing: {message}")));
@@ -374,36 +412,53 @@ async fn qr_flow(parsed: QrPair, name: String, kind: DeviceKind) -> Result<Paire
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn pin_flow(
     host: &str,
     port: u16,
+    path: &str,
     pin: &str,
+    trust: TrustMode,
     expected: Option<[u8; 32]>,
     name: String,
     kind: DeviceKind,
 ) -> Result<(PairedCredentials, String), Error> {
-    let trust = expected.map_or(Pin::Any, Pin::Pinned);
-    let (ws, fp) = net::connect(host, port, trust).await?;
-    if expected.is_some_and(|want| want != fp) {
+    let pin_text = pin;
+    let transport = match trust {
+        TrustMode::Pinned => expected.map_or(Pin::Any, Pin::Pinned),
+        // the proxy's certificate belongs to the hostname; the SPAKE2 MAC proves the hub instead
+        TrustMode::WebPki => Pin::WebPki,
+    };
+    let (ws, tls_fp) = net::connect(host, port, path, transport).await?;
+    if trust == TrustMode::Pinned && expected.is_some_and(|want| want != tls_fp) {
         return Err(Error::Fingerprint("hub presented a different certificate".into()));
     }
     let (mut sink, mut stream) = ws.split();
-    let (state, msg1) = Spake2::<Ed25519Group>::start_symmetric(&Password::new(pin.as_bytes()), &Identity::new(SPAKE_ID));
+    let (state, msg1) = Spake2::<Ed25519Group>::start_symmetric(&Password::new(pin_text.as_bytes()), &Identity::new(SPAKE_ID));
     send(&mut sink, &ClientMsg::Pair { pair: PairMethod::Pin { spake: B64.encode(&msg1) }, name, kind }).await?;
-    let (msg2, mac) = loop {
+    let (msg2, mac, hub_id) = loop {
         match next(&mut stream, &mut sink).await? {
-            HubMsg::PairPin { spake, mac } => break (net::b64_decode(&spake)?, mac),
+            HubMsg::PairPin { spake, mac, id } => break (net::b64_decode(&spake)?, mac, id),
             HubMsg::Error { message, .. } => {
                 return Err(Error::PinFailed(format!("hub refused: {message}")));
             }
             _ => {}
         }
     };
+    // The MAC and the code bind the hub's identity hash: the certificate we see when the hub
+    // terminates TLS itself, and the hash the hub sends when a proxy does (we cannot see it).
+    let identity = match trust {
+        TrustMode::Pinned => tls_fp,
+        TrustMode::WebPki => {
+            let id = hub_id.ok_or_else(|| Error::PinFailed("the hub did not identify itself".into()))?;
+            net::unhex32(&id).ok_or_else(|| Error::PinFailed("the hub's id is not 64 hex characters".into()))?
+        }
+    };
     let key = state.finish(&msg2).map_err(|e| Error::PinFailed(e.to_string()))?;
-    if !net::mac_matches(&key, &[b"confirm-hub", &fp], &mac) {
+    if !net::mac_matches(&key, &[b"confirm-hub", &identity], &mac) {
         return Err(Error::PinFailed("the hub could not prove it knows the PIN".into()));
     }
-    send(&mut sink, &ClientMsg::PairConfirm { mac: net::hmac_b64(&key, &[b"confirm-client", &fp]) }).await?;
+    send(&mut sink, &ClientMsg::PairConfirm { mac: net::hmac_b64(&key, &[b"confirm-client", &identity]) }).await?;
     let (device, secret) = loop {
         match next(&mut stream, &mut sink).await? {
             HubMsg::Paired { device, secret } => break (device, secret),
@@ -413,8 +468,16 @@ async fn pin_flow(
             _ => {}
         }
     };
-    let code = pin_verification_code(&fp, &msg1, &msg2);
-    let creds = PairedCredentials { host: host.to_string(), port, fingerprint: net::hex(&fp), device, secret };
+    let code = pin_verification_code(&identity, &msg1, &msg2);
+    let creds = PairedCredentials {
+        host: host.to_string(),
+        port,
+        path: if path.is_empty() || path == WS_PATH { String::new() } else { path.to_string() },
+        trust,
+        fingerprint: net::hex(&identity),
+        device,
+        secret,
+    };
     Ok((creds, code))
 }
 

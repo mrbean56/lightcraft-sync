@@ -11,6 +11,8 @@ lightcraft-sync-proto = { workspace = true }
 tokio = { workspace = true }
 tokio-rustls = { workspace = true }
 rustls = { workspace = true }
+rustls-pemfile = { workspace = true }
+webpki-roots = { workspace = true }
 tokio-tungstenite = { workspace = true }
 spake2 = { workspace = true }
 hmac = { workspace = true }

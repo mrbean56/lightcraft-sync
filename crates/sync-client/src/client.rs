@@ -23,7 +23,7 @@ use lightcraft_sync_proto::{
     Position, RETRY_MS, Record,
 };
 
-use crate::net::{self, Pin, Reader, Writer};
+use crate::net::{self, Reader, Writer};
 use crate::{ClientConfig, Error, Event, PairedCredentials};
 
 /// Reconnect backoff ceiling.
@@ -536,10 +536,8 @@ impl Runner {
     }
 
     async fn session(&mut self) -> Result<End, Error> {
-        let Some(pin) = net::unhex32(&self.inner.creds.fingerprint) else {
-            return Err(Error::Fingerprint("credentials hold no 32-byte fingerprint".into()));
-        };
-        let (ws, _fp) = net::connect(&self.inner.creds.host, self.inner.creds.port, Pin::Pinned(pin)).await?;
+        let creds = &self.inner.creds;
+        let (ws, _fp) = net::connect(&creds.host, creds.port, creds.ws_path(), creds.pin()?).await?;
         let (sink, mut stream) = ws.split();
         let (out, out_rx) = mpsc::channel::<Message>(64);
         let (data, data_rx) = mpsc::channel::<Message>(DATA_QUEUE);

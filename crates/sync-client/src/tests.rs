@@ -563,9 +563,12 @@ async fn pair_session(
             let (state, msg2) = Spake2::<Ed25519Group>::start_symmetric(&Password::new(pin.as_bytes()), &Identity::new(PIN_ID));
             let key = state.finish(&msg1).unwrap();
             *shared.code.lock().unwrap() = Some(lightcraft_sync_proto::pin_verification_code(&shared.fp, &msg1, &msg2));
-            if send(&mut sink, HubMsg::PairPin { spake: B64.encode(&msg2), mac: B64.encode(hmac(&key, &[b"confirm-hub", &shared.fp])) })
-                .await
-                .is_err()
+            if send(
+                &mut sink,
+                HubMsg::PairPin { spake: B64.encode(&msg2), mac: B64.encode(hmac(&key, &[b"confirm-hub", &shared.fp])), id: Some(hex(&shared.fp)) },
+            )
+            .await
+            .is_err()
             {
                 return;
             }
@@ -602,6 +605,8 @@ fn creds(port: u16, shared: &HubShared) -> PairedCredentials {
     PairedCredentials {
         host: "127.0.0.1".into(),
         port,
+        path: String::new(),
+        trust: lightcraft_sync_proto::TrustMode::Pinned,
         fingerprint: hex(&shared.fp),
         device: DeviceId("laptop".into()),
         secret: B64.encode(&shared.secret),
@@ -1269,6 +1274,89 @@ fn pair_url_parsing_rejects_what_it_cannot_use() {
     assert_eq!((ok.host.as_str(), ok.port, ok.token.as_str()), ("203.0.113.11", 7991, "abc"));
     let v6 = super::parse_pair_url(&format!("lcsync://[::1]:7991/pair?t=x&fp={}", hex(&[1u8; 32]))).unwrap();
     assert_eq!((v6.host.as_str(), v6.port), ("::1", 7991));
+    // A link from a hub behind a proxy: no fingerprint, a public certificate for the hostname.
+    let proxied = super::parse_pair_url("lcsync://hub.example.com/pair?t=abc&trust=webpki&p=%2Fhub%2Fsync").unwrap();
+    assert_eq!((proxied.host.as_str(), proxied.port, proxied.path.as_str()), ("hub.example.com", 443, "/hub/sync"));
+    assert_eq!(proxied.trust, lightcraft_sync_proto::TrustMode::WebPki);
+}
+
+/// A test certificate authority and a leaf it issued for `127.0.0.1`: what a TLS-terminating proxy
+/// presents in front of a plain hub.
+fn ca_and_leaf() -> (String, Vec<u8>, Vec<u8>) {
+    use rcgen::{BasicConstraints, CertificateParams, DnType, IsCa, Issuer, KeyPair, KeyUsagePurpose};
+    let mut ca_params = CertificateParams::new(Vec::new()).unwrap();
+    ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    ca_params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign, KeyUsagePurpose::DigitalSignature];
+    ca_params.distinguished_name.push(DnType::CommonName, "lcsync test CA");
+    let ca_key = KeyPair::generate().unwrap();
+    let ca_cert = ca_params.self_signed(&ca_key).unwrap();
+    let issuer = Issuer::new(ca_params, ca_key);
+    let leaf_key = KeyPair::generate().unwrap();
+    let leaf = CertificateParams::new(vec!["127.0.0.1".to_string()]).unwrap().signed_by(&leaf_key, &issuer).unwrap();
+    (ca_cert.pem(), leaf.der().to_vec(), leaf_key.serialize_der())
+}
+
+/// WebPKI mode trusts the public roots and the hostname, not a pinned leaf: a hub's own self-signed
+/// certificate is refused, and no session starts.
+#[tokio::test(flavor = "multi_thread")]
+async fn webpki_trust_refuses_the_hubs_self_signed_certificate() {
+    let shared = Arc::new(HubShared::new());
+    let (port, hub) = start_hub(Arc::clone(&shared)).await;
+    let mut proxied = creds(port, &shared);
+    proxied.trust = lightcraft_sync_proto::TrustMode::WebPki;
+    proxied.fingerprint = String::new();
+    let client = SyncClient::start(proxied, config());
+    let events = wait_events(&client, Duration::from_secs(5), |e| e.iter().any(|e| matches!(e, Event::Disconnected(_))));
+    assert!(!has_connected(&events), "a self-signed certificate must not satisfy the public roots");
+    assert!(
+        events.iter().any(|e| matches!(e, Event::Disconnected(reason) if reason.contains("TLS"))),
+        "the disconnect names the TLS failure: {events:#?}"
+    );
+    client.shutdown();
+    hub.abort();
+}
+
+/// The WebPKI verifier itself: a certificate issued by a known authority is accepted for the name
+/// it was issued to, and refused for another name or when that authority is not trusted.
+#[tokio::test(flavor = "multi_thread")]
+async fn webpki_trust_checks_the_authority_and_the_hostname() {
+    let (ca_pem, leaf_der, leaf_key) = ca_and_leaf();
+    let mut hub_state = HubShared::new();
+    hub_state.cert_der = leaf_der.clone();
+    hub_state.key_der = leaf_key;
+    hub_state.fp = Sha256::digest(&leaf_der).into();
+    let shared = Arc::new(hub_state);
+    let (port, hub) = start_hub(Arc::clone(&shared)).await;
+
+    let ok = super::net::connect_with_roots("127.0.0.1", port, "/sync", super::net::Pin::WebPki, Some(ca_pem.as_bytes())).await;
+    assert!(ok.is_ok(), "a leaf from a trusted authority connects: {:?}", ok.err());
+    // not in the public roots, and the wrong name for this leaf
+    let unknown = super::net::connect_with_roots("127.0.0.1", port, "/sync", super::net::Pin::WebPki, None).await;
+    assert!(unknown.is_err(), "an unknown authority is refused");
+    let wrong_name = super::net::connect_with_roots("127.0.0.2", port, "/sync", super::net::Pin::WebPki, Some(ca_pem.as_bytes())).await;
+    assert!(wrong_name.is_err(), "a certificate for another address is refused");
+    hub.abort();
+}
+
+/// Only a WebPKI credential skips the pin; a pinned one with no fingerprint is an error, never a
+/// silent "trust anything".
+#[test]
+fn credentials_choose_the_trust_mode_explicitly() {
+    let mut c = PairedCredentials {
+        host: "127.0.0.1".into(),
+        port: 1,
+        path: String::new(),
+        trust: lightcraft_sync_proto::TrustMode::Pinned,
+        fingerprint: String::new(),
+        device: DeviceId("d".into()),
+        secret: String::new(),
+    };
+    assert!(c.pin().is_err());
+    c.trust = lightcraft_sync_proto::TrustMode::WebPki;
+    assert!(matches!(c.pin(), Ok(super::net::Pin::WebPki)));
+    assert_eq!(c.ws_path(), "/sync");
+    c.path = "/hub/sync".into();
+    assert_eq!(c.ws_path(), "/hub/sync");
 }
 
 #[tokio::test(flavor = "multi_thread")]
