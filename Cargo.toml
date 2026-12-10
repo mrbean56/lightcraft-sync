@@ -1,6 +1,8 @@
 [workspace]
 resolver = "3"
 members = ["crates/*", "apps/*", "apps/lightcraft-android/bindgen", "xtask"]
+# the iOS app is an Xcode project over the UniFFI crate, not a Rust crate
+exclude = ["apps/lightcraft-ios"]
 
 [workspace.package]
 version = "0.22.0-sync.1"

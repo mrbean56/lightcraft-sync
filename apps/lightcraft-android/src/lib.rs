@@ -821,6 +821,15 @@ impl MobileSession {
         self.pair_link_now(link.trim(), &name)
     }
 
+    /// Pair with the hub's QR code (`lcsync://host:port/pair?t=…&fp=…`, what `lightcraft-sync pair qr`
+    /// prints), as a phone's camera scans it. Same link format as [`Self::sync_pair_link`], kept as
+    /// the name the iOS and Android camera screens call. Blocks on the network exchange: call it off
+    /// the UI thread.
+    pub fn sync_pair_qr(&self, url: String, device_name: String) -> Result<(), MobileError> {
+        self.pair_link_now(url.trim(), &device_name)
+    }
+    }
+
     /// Start (or resume) live sync on a background thread: attach the engine, connect to the hub,
     /// catch up. `files` is `previews` (the phone keeps the hub's previews) or `full` (every file:
     /// the host test). Does nothing when the library is not paired.

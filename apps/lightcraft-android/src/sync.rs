@@ -348,8 +348,8 @@ impl MobileSession {
     /// where the hub is, which WebSocket path it serves and what to trust there.
     pub(crate) fn pair_link_now(&self, link: &str, name: &str) -> Result<(), MobileError> {
         let dir = self.library.clone().ok_or_else(|| MobileError::Library("the demo library is not saved, so it can't be synced".into()))?;
-        let name = if name.trim().is_empty() { None } else { Some(name.trim().to_string()) };
-        let creds = lightcraft_sync_client::pair_qr_as(link, name, Some(DeviceKind::Phone)).map_err(|e| MobileError::Library(e.to_string()))?;
+        let name = if name.trim().is_empty() { "Phone".to_string() } else { name.trim().to_string() };
+        let creds = lightcraft_sync_client::pair_qr_as(link.trim(), Some(name), Some(DeviceKind::Phone)).map_err(|e| MobileError::Library(e.to_string()))?;
         credentials::save(&dir, &creds).map_err(MobileError::Library)
     }
 
