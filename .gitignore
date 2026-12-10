@@ -3,6 +3,7 @@ plan/
 /target
 /target-*/
 /dist
+/dist-dryrun
 /corpus
 /log
 .DS_Store
