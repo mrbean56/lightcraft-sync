@@ -1,0 +1,37 @@
+# Example Docker Compose setup for the LightCraft Sync hub.
+#
+#   cp packaging/docker/.env.example .env    # then edit PUID/PGID and the published ports
+#   docker compose -f packaging/docker/docker-compose.yml up -d
+#
+# The data volume holds the whole library replica and every device secret. Back it up.
+services:
+  lightcraft-sync:
+    image: ghcr.io/mrbean56/lightcraft-sync:${LCS_TAG:-0.22.0-sync.1}
+    # build: { context: ../.., dockerfile: packaging/docker/Dockerfile }
+    container_name: lightcraft-sync
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    ports:
+      # Sync protocol: expose on the LAN or a tunnel only, never a public web port without the
+      # hub's public-certificate mode (docs/release-interfaces.md).
+      - "${LCS_PORT:-7991}:7991"
+      # Admin web UI: keep it on the host's loopback unless a reverse proxy with authentication
+      # sits in front (that piece owns LCS_ADMIN_LISTEN / LCS_ADMIN_TOKEN).
+      - "127.0.0.1:${LCS_ADMIN_PORT:-7990}:7990"
+    environment:
+      LCS_DATA: /data
+      LCS_LISTEN: 0.0.0.0:7991
+      LCS_NAME: ${LCS_NAME:-lightcraft-sync}
+      PUID: ${PUID:-1000}
+      PGID: ${PGID:-1000}
+    volumes:
+      - "${LCS_DATA_DIR:-./data}:/data"
+    tmpfs:
+      - /tmp
+    healthcheck:
+      test: ["CMD", "lightcraft-sync", "health"]
+      interval: 30s
+      timeout: 5s
+      start_period: 10s
+      retries: 3
