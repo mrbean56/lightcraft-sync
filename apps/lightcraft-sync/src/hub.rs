@@ -42,6 +42,8 @@ use crate::tls;
 
 pub const ADMIN_SOCKET: &str = "admin.sock";
 
+use crate::web::AdminConfig;
+
 /// Hub timings. Production values come from the protocol constants; tests shrink them.
 #[derive(Clone, Debug)]
 pub struct Config {
@@ -64,6 +66,9 @@ pub struct Config {
     /// Test hook: every upload chunk write takes at least this long, standing in for the copy
     /// test's HDD. Zero in production.
     pub disk_pause: Duration,
+    /// The HTTP admin UI. `Some` by default (an ephemeral loopback port in a library, 7990 in the
+    /// `serve` command); `None` disables it.
+    pub admin: Option<AdminConfig>,
 }
 
 impl Default for Config {
@@ -81,6 +86,7 @@ impl Default for Config {
             chunk: CHUNK,
             max_frame: MAX_MESSAGE,
             disk_pause: Duration::ZERO,
+            admin: Some(AdminConfig { listen: SocketAddr::from(([127, 0, 0, 1], 0)), ..AdminConfig::default() }),
         }
     }
 }
@@ -240,7 +246,7 @@ impl Credit {
     }
 }
 
-struct HubState {
+pub(crate) struct HubState {
     cfg: Config,
     fingerprint: String,
     fingerprint_raw: [u8; 32],
@@ -1252,14 +1258,82 @@ impl HubState {
 
     // ---- admin ----------------------------------------------------------------------------
 
-    fn admin_simple(&mut self, request: &Value) -> Value {
+    pub(crate) fn admin_simple(&mut self, request: &Value) -> Value {
         match request["cmd"].as_str().unwrap_or("") {
             "status" => self.admin_status(),
             "devices" => json!({ "ok": true, "devices": self.device_json() }),
             "revoke" => self.admin_revoke(request["device"].as_str().unwrap_or("")),
+            "rename" => self.admin_rename(request["device"].as_str().unwrap_or(""), request["name"].as_str().unwrap_or("")),
+            "lease-release" => self.admin_lease_release(),
             "pair-qr" => self.admin_pair_qr(request["host"].as_str().unwrap_or("")),
             other => json!({ "ok": false, "error": format!("unknown command {other:?}") }),
         }
+    }
+
+    /// The effective configuration, for the admin UI's read-only settings page. No secret is in
+    /// here: the device secrets and the account live in files, and the setup token is never shown.
+    pub(crate) fn admin_settings(&self) -> Value {
+        let admin = self.cfg.admin.as_ref();
+        json!({
+            "name": self.cfg.name,
+            "listen": self.cfg.listen.to_string(),
+            "admin_listen": admin.map(|a| a.listen.to_string()).unwrap_or_else(|| "off".into()),
+            "fingerprint": self.fingerprint,
+            "protocol": PROTOCOL,
+            "lease_ttl_ms": self.cfg.ttl.as_millis() as u64,
+            "lock_delay_ms": self.cfg.lock_delay.as_millis() as u64,
+            "idle_ms": self.cfg.idle.as_millis() as u64,
+            "handover_wait_ms": self.cfg.handover_wait.as_millis() as u64,
+            "qr_ttl_s": self.cfg.qr_ttl.as_secs(),
+            "pin_ttl_s": self.cfg.pin_ttl.as_secs(),
+            "pin_attempts": self.cfg.pin_attempts,
+            "session_ttl_s": admin.map(|a| a.session_ttl.as_secs()).unwrap_or(0),
+            "secure_cookies": admin.is_some_and(|a| a.secure_cookies),
+            "gc_grace_s": admin.map(|a| a.gc_grace.as_secs()).unwrap_or(0),
+            "version": env!("CARGO_PKG_VERSION"),
+        })
+    }
+
+    /// Every hash a path in the index references: the protected set an online clean-up may not
+    /// touch. Read under the state lock so a move (remove + add) is seen before or after, never
+    /// between.
+    pub(crate) fn file_hashes(&self) -> Vec<String> {
+        self.store.files.files(FilePolicy::Full).into_iter().map(|file| file.hash).collect()
+    }
+
+    fn admin_rename(&mut self, device: &str, name: &str) -> Value {
+        let name = name.trim();
+        if name.is_empty() || name.chars().count() > 64 || name.chars().any(char::is_control) {
+            return json!({ "ok": false, "error": "a device name is 1 to 64 printable characters" });
+        }
+        let id = DeviceId(device.trim().to_string());
+        let Some(record) = self.store.devices.get_mut(&id) else {
+            return json!({ "ok": false, "error": "unknown device" });
+        };
+        let previous = std::mem::replace(&mut record.name, name.to_string());
+        if let Err(e) = self.store.save_devices() {
+            if let Some(record) = self.store.devices.get_mut(&id) {
+                record.name = previous;
+            }
+            return json!({ "ok": false, "error": format!("cannot save devices: {e}") });
+        }
+        log::info!("device {device} renamed to {name:?} by the administrator");
+        json!({ "ok": true })
+    }
+
+    /// Release the lease as the holder would: the holder is told it lost it and stops writing, the
+    /// epoch is spent, and the next request gets a fresh one.
+    fn admin_lease_release(&mut self) -> Value {
+        let Some(lease) = self.lease.take() else {
+            return json!({ "ok": false, "error": "no device holds the lease" });
+        };
+        self.pending_requests.clear();
+        self.unresponsive_epoch = None;
+        self.save_lease();
+        log::info!("lease epoch {} of {} released by the administrator", lease.epoch, self.name_of(&lease.holder));
+        self.broadcast_lease();
+        self.send_device(&lease.holder, HubMsg::LeaseLost { epoch: lease.epoch, reason: "released by the administrator".into() });
+        json!({ "ok": true, "epoch": lease.epoch })
     }
 
     fn admin_status(&self) -> Value {
@@ -1342,7 +1416,7 @@ impl HubState {
         }
     }
 
-    fn start_pin(&mut self) -> Result<(Value, oneshot::Receiver<PinOutcome>), String> {
+    pub(crate) fn start_pin(&mut self) -> Result<(Value, oneshot::Receiver<PinOutcome>), String> {
         if let Some(old) = self.pin.take()
             && let Some(tx) = old.result
         {
@@ -1376,6 +1450,8 @@ pub struct Hub {
     data_dir: PathBuf,
     shutdown: broadcast::Sender<()>,
     tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
+    web: Option<Arc<crate::web::WebState>>,
+    web_addr: Option<SocketAddr>,
 }
 
 impl Hub {
@@ -1390,20 +1466,43 @@ impl Hub {
         let addr = listener.local_addr()?;
         let mut config = config;
         config.listen = addr;
+        let admin = config.admin.clone();
         let acceptor = tokio_rustls::TlsAcceptor::from(tls::server_config(&identity)?);
         let fingerprint = identity.fingerprint.clone();
         let state = Arc::new(Mutex::new(HubState::new(config, store, fingerprint.clone(), identity.fingerprint_raw)));
         let (shutdown, _) = broadcast::channel::<()>(1);
-        let tasks = vec![
+        // Bind the admin UI before anything else is spawned: a port already in use is a start
+        // failure, not a hub with a silently missing UI.
+        let (web, web_addr, web_task) = match admin {
+            Some(admin) => {
+                let (web, web_addr, task) = crate::web::start(Arc::clone(&state), &data_dir, &admin, shutdown.subscribe()).await?;
+                (Some(web), Some(web_addr), Some(task))
+            }
+            None => (None, None, None),
+        };
+        let mut tasks = vec![
             tokio::spawn(accept_loop(state.clone(), listener, acceptor, shutdown.subscribe())),
             tokio::spawn(lease_ticker(state.clone(), shutdown.subscribe())),
             tokio::spawn(admin_loop(state.clone(), data_dir.join(ADMIN_SOCKET), shutdown.subscribe())),
         ];
-        Ok(Hub { state, addr, fingerprint, data_dir, shutdown, tasks: Mutex::new(tasks) })
+        if let Some(task) = web_task {
+            tasks.push(task);
+        }
+        Ok(Hub { state, addr, fingerprint, data_dir, shutdown, tasks: Mutex::new(tasks), web, web_addr })
     }
 
     pub fn addr(&self) -> SocketAddr {
         self.addr
+    }
+
+    /// Where the HTTP admin UI is listening, if it was started.
+    pub fn admin_web_addr(&self) -> Option<SocketAddr> {
+        self.web_addr
+    }
+
+    /// The one-time token for the first-run setup page, while no administrator account exists.
+    pub fn setup_token(&self) -> Option<String> {
+        self.web.as_ref().and_then(|web| web.setup_token())
     }
 
     pub fn fingerprint(&self) -> &str {
@@ -1422,6 +1521,12 @@ impl Hub {
     /// Begin PIN pairing; the receiver resolves on success, exhaustion, timeout or replacement.
     pub fn start_pin(&self) -> Result<(Value, oneshot::Receiver<PinOutcome>), String> {
         lock(&self.state).start_pin()
+    }
+
+    /// Remove store blobs no index path references, without stopping the hub. Blobs younger than
+    /// `grace` are kept (see [`files::gc_online`]); referenced content is never removed.
+    pub async fn gc_online(&self, grace: Duration) -> std::io::Result<files::GcReport> {
+        gc_shared(&self.state, &self.data_dir, grace).await
     }
 
     pub async fn stop(self) {
@@ -1751,11 +1856,20 @@ async fn write_line(write: &mut tokio::net::unix::OwnedWriteHalf, value: &Value)
     let _ = write.flush().await;
 }
 
-fn lock(state: &Arc<Mutex<HubState>>) -> MutexGuard<'_, HubState> {
+pub(crate) fn lock(state: &Arc<Mutex<HubState>>) -> MutexGuard<'_, HubState> {
     match state.lock() {
         Ok(guard) => guard,
         Err(poisoned) => poisoned.into_inner(),
     }
+}
+
+/// The online clean-up, shared by the admin UI and [`Hub::gc_online`]: take the protected hashes
+/// under the state lock (never holding it during the walk or the unlinks), then run the store's
+/// grace-gated collector on a blocking thread.
+pub(crate) async fn gc_shared(state: &Arc<Mutex<HubState>>, dir: &Path, grace: Duration) -> std::io::Result<files::GcReport> {
+    let dir = dir.to_path_buf();
+    let state = Arc::clone(state);
+    tokio::task::spawn_blocking(move || files::gc_online(&dir, || lock(&state).file_hashes(), grace)).await.map_err(std::io::Error::other)?
 }
 
 // ---- time helpers ---------------------------------------------------------------------------

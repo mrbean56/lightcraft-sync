@@ -12,6 +12,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use lightcraft_sync_proto::{ErrorCode, FilePolicy, FileRef, HubMsg};
@@ -214,6 +215,92 @@ pub fn gc(dir: &Path, index: &[FileRef]) -> io::Result<(u64, u64)> {
         }
     }
     Ok((files, bytes))
+}
+
+/// What an online clean-up did.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GcReport {
+    pub files: u64,
+    pub bytes: u64,
+    /// Unreferenced blobs too young to touch. A finished upload is moved into `files/ab/cd/` just
+    /// before its path enters the index, so a blob written within the grace period may still be
+    /// about to be referenced.
+    pub kept_recent: u64,
+}
+
+/// Clean up while the hub runs. `used` returns the hashes the index references *now*; it is called
+/// twice (before and after the directory walk) so a path added during the walk is never collected.
+/// Blobs younger than `min_age` are kept, which covers the last moment between the second snapshot
+/// and the unlink: a just-finalized upload cannot be collected. Partial uploads in `files/tmp` are
+/// never touched. Never removes a blob the index references at either read.
+pub fn gc_online(dir: &Path, mut used: impl FnMut() -> Vec<String>, min_age: Duration) -> io::Result<GcReport> {
+    let protected: HashSet<String> = used().into_iter().collect();
+    let mut candidates: Vec<(PathBuf, String, u64, SystemTime)> = Vec::new();
+    walk_blobs(dir, |path, name, meta| {
+        if !protected.contains(name) {
+            candidates.push((path.to_path_buf(), name.to_string(), meta.len(), meta.modified().unwrap_or(UNIX_EPOCH)));
+        }
+    })?;
+    let protected: HashSet<String> = used().into_iter().collect();
+    let now = SystemTime::now();
+    let mut report = GcReport::default();
+    for (path, name, bytes, modified) in candidates {
+        if protected.contains(&name) {
+            continue;
+        }
+        let recent = match now.duration_since(modified) {
+            Ok(age) => age < min_age,
+            // a timestamp in the future is treated as recent, never as collectable
+            Err(_) => true,
+        };
+        if recent {
+            report.kept_recent += 1;
+        } else if fs::remove_file(&path).is_ok() {
+            report.files += 1;
+            report.bytes += bytes;
+        }
+    }
+    Ok(report)
+}
+
+/// `(blobs, bytes)` under `files/`, ignoring partial uploads in `files/tmp`.
+pub fn usage(dir: &Path) -> (u64, u64) {
+    let (mut files, mut bytes) = (0u64, 0u64);
+    let _ = walk_blobs(dir, |_, _, meta| {
+        files += 1;
+        bytes += meta.len();
+    });
+    (files, bytes)
+}
+
+fn walk_blobs(dir: &Path, mut visit: impl FnMut(&Path, &str, &fs::Metadata)) -> io::Result<()> {
+    let root = dir.join("files");
+    let outer = match fs::read_dir(&root) {
+        Ok(outer) => outer,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    for a in outer.flatten() {
+        if !a.path().is_dir() || a.file_name() == "tmp" {
+            continue;
+        }
+        let Ok(inner) = fs::read_dir(a.path()) else { continue };
+        for b in inner.flatten() {
+            if !b.path().is_dir() {
+                continue;
+            }
+            let Ok(entries) = fs::read_dir(b.path()) else { continue };
+            for entry in entries.flatten() {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if let Ok(meta) = entry.metadata()
+                    && meta.is_file()
+                {
+                    visit(&entry.path(), &name, &meta);
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// One upload's temp file, opened once and written at the offsets its chunks name. The hub hands
@@ -426,6 +513,73 @@ mod tests {
         // a path that comes back is no longer a tombstone
         assert!(store.add_ref(FileRef { path: "@LIB/Imports/a.NEF".into(), hash: kept.clone(), size: 900 }));
         assert!(!store.gone().iter().any(|f| f.path == "@LIB/Imports/a.NEF"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Online clean-up: referenced content survives, a fresh unreferenced blob survives (it may be
+    /// an upload whose path is a moment from the index), an old unreferenced one goes.
+    #[test]
+    fn online_gc_keeps_referenced_content_and_young_blobs() {
+        let dir = temp("gc-online");
+        let kept = "33".repeat(32);
+        let dropped = "44".repeat(32);
+        let fresh = "55".repeat(32);
+        blob(&dir, &kept, 700);
+        blob(&dir, &dropped, 350);
+        blob(&dir, &fresh, 210);
+        let long_ago = SystemTime::now() - Duration::from_secs(24 * 60 * 60);
+        for hash in [&kept, &dropped] {
+            let file = File::options().write(true).open(content_path(&dir, hash)).expect("blob");
+            file.set_modified(long_ago).expect("backdate");
+        }
+        let protected = vec![kept.clone()];
+        let report = gc_online(&dir, || protected.clone(), Duration::from_secs(3600)).expect("gc");
+        assert_eq!(report.files, 1, "only the old unreferenced blob is collected");
+        assert_eq!(report.bytes, 350);
+        assert_eq!(report.kept_recent, 1, "the fresh blob is kept");
+        assert!(content_path(&dir, &kept).is_file(), "referenced content must never be collected");
+        assert!(!content_path(&dir, &dropped).is_file());
+        assert!(content_path(&dir, &fresh).is_file());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// The second reference read protects a path added while the directory was being walked.
+    #[test]
+    fn online_gc_rechecks_the_index_after_walking() {
+        let dir = temp("gc-recheck");
+        let hash = "66".repeat(32);
+        blob(&dir, &hash, 512);
+        let long_ago = SystemTime::now() - Duration::from_secs(24 * 60 * 60);
+        File::options().write(true).open(content_path(&dir, &hash)).expect("blob").set_modified(long_ago).expect("backdate");
+        let mut reads = 0;
+        let report = gc_online(
+            &dir,
+            || {
+                reads += 1;
+                if reads == 1 { Vec::new() } else { vec![hash.clone()] }
+            },
+            Duration::ZERO,
+        )
+        .expect("gc");
+        assert_eq!(report.files, 0, "a path added during the walk protects its blob");
+        assert!(content_path(&dir, &hash).is_file());
+        // and with no reference at all, the same blob is collected
+        let report = gc_online(&dir, Vec::new, Duration::ZERO).expect("gc");
+        assert_eq!(report.files, 1);
+        assert!(!content_path(&dir, &hash).is_file());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Partial uploads live in `files/tmp`: a clean-up must leave them for the resume.
+    #[test]
+    fn online_gc_never_touches_partial_uploads() {
+        let dir = temp("gc-partial");
+        let hash = "77".repeat(32);
+        fs::create_dir_all(dir.join("files/tmp")).expect("tmp");
+        fs::write(dir.join("files/tmp").join(&hash), b"half an upload").expect("partial");
+        let report = gc_online(&dir, Vec::new, Duration::ZERO).expect("gc");
+        assert_eq!(report, GcReport::default());
+        assert!(dir.join("files/tmp").join(&hash).is_file());
         let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -25,6 +25,9 @@ use tokio::time::{sleep, timeout};
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message;
 
+#[path = "../support/mod.rs"]
+mod support;
+
 // ---- fixtures -------------------------------------------------------------------------------
 
 static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
@@ -1799,5 +1802,123 @@ async fn admin_socket_answers_and_revoke_drops_the_device() {
     gone.error(ErrorCode::BadProof).await;
     let devices = admin(&hub, "devices");
     assert!(devices["devices"].as_array().expect("array").is_empty());
+    hub.stop().await;
+}
+
+// ---- admin web UI ----------------------------------------------------------------------------
+
+/// The web UI's rename, revoke and lease release are the same hub operations as the CLI's, at the
+/// protocol level: a revoked device is told so and its secret is gone, and a force-released holder
+/// is told it lost the lease.
+#[tokio::test]
+async fn admin_web_rename_revoke_and_force_release_reach_the_protocol() {
+    let dir = TempDir::new();
+    let mut config = fast();
+    config.ttl = Duration::from_secs(30);
+    config.admin = Some(lightcraft_sync::AdminConfig {
+        listen: "127.0.0.1:0".parse().expect("admin address"),
+        initial_password: Some("test-password".into()),
+        ..lightcraft_sync::AdminConfig::default()
+    });
+    let hub = Hub::start(config, dir.path()).await.expect("hub");
+    let (mut a, _a_id, _) = pair_device(&hub, "laptop", DeviceKind::Desktop).await;
+    let (b, b_id, b_secret) = pair_device(&hub, "phone", DeviceKind::Phone).await;
+    a.send(ClientMsg::LeaseRequest { travel: false }).await;
+    let (epoch, _, _) = a.grant().await;
+
+    let addr = hub.admin_web_addr().expect("admin UI");
+    let session = support::login(&hub, "test-password").await;
+    let cookie = format!("lcsync_admin={session}");
+
+    let devices = support::request(addr, "GET", "/devices", Some(&cookie), None).await;
+    assert_eq!(devices.status, 200);
+    assert!(devices.body.contains("phone"), "the paired device is listed");
+    let token = support::csrf(&devices.body);
+    let renamed = support::request(
+        addr,
+        "POST",
+        "/devices/rename",
+        Some(&cookie),
+        Some(&[("csrf", token.as_str()), ("device", b_id.0.as_str()), ("name", "Phone in the kitchen")]),
+    )
+    .await;
+    assert_eq!(renamed.status, 200);
+    assert!(renamed.body.contains("Device renamed"), "{}", renamed.body);
+    let status = admin(&hub, "status");
+    let named = status["devices"].as_array().expect("devices").iter().any(|d| d["name"] == json!("Phone in the kitchen"));
+    assert!(named, "the new name is persisted");
+
+    let token = support::csrf(&renamed.body);
+    let revoked =
+        support::request(addr, "POST", "/devices/revoke", Some(&cookie), Some(&[("csrf", token.as_str()), ("device", b_id.0.as_str())])).await;
+    assert_eq!(revoked.status, 200);
+    assert!(revoked.body.contains("Device revoked"), "{}", revoked.body);
+    // the revoked device's live connection gets a final error, then the hub drops it
+    let mut b = b;
+    b.error(ErrorCode::BadProof).await;
+    drop(b);
+    // and its old secret can never authenticate again: the record is gone
+    let mut again = connect(&hub).await;
+    again.hello(&b_id, &b_secret, Position::ZERO, FilePolicy::Previews).await;
+    again.error(ErrorCode::BadProof).await;
+
+    // the lease is still A's; the web UI force-releases it
+    let lease = support::request(addr, "GET", "/lease", Some(&cookie), None).await;
+    assert!(lease.body.contains("laptop"));
+    let token = support::csrf(&lease.body);
+    let released = support::request(addr, "POST", "/lease/release", Some(&cookie), Some(&[("csrf", token.as_str())])).await;
+    assert!(released.body.contains("released"), "{}", released.body);
+    let (lost_epoch, reason) = a.lost().await;
+    assert_eq!(lost_epoch, epoch);
+    assert!(reason.contains("administrator"), "{reason}");
+    assert_eq!(admin(&hub, "status")["lease"], Value::Null);
+    hub.stop().await;
+}
+
+/// Online clean-up against a live store: the uploaded original survives (it is referenced) and can
+/// still be served, a backdated orphan is collected, and a fresh orphan is kept for the grace
+/// period that covers an upload finishing just before its path reaches the index.
+#[tokio::test]
+async fn online_gc_keeps_referenced_files_and_serves_them_afterwards() {
+    let dir = TempDir::new();
+    let mut config = fast();
+    config.ttl = Duration::from_secs(30);
+    let hub = Hub::start(config, dir.path()).await.expect("hub");
+    let (mut a, _a_id, _) = pair_device(&hub, "holder", DeviceKind::Desktop).await;
+    a.send(ClientMsg::LeaseRequest { travel: false }).await;
+    let _ = a.grant().await;
+    let file = upload(&mut a, "@LIB/Originals/2026/keep.nef", b"referenced content").await;
+    assert!(wait_admin(&hub, "files", 1).await, "the index lists the upload");
+
+    let blob = |hash: &str| dir.path().join("files").join(&hash[..2]).join(&hash[2..4]).join(hash);
+    let stale = "ab".repeat(32);
+    std::fs::create_dir_all(blob(&stale).parent().expect("dir")).expect("stale dir");
+    std::fs::write(blob(&stale), vec![0u8; 4096]).expect("stale blob");
+    let long_ago = std::time::SystemTime::now() - Duration::from_secs(7200);
+    std::fs::OpenOptions::new().write(true).open(blob(&stale)).expect("stale").set_modified(long_ago).expect("backdate");
+    let fresh = "cd".repeat(32);
+    std::fs::create_dir_all(blob(&fresh).parent().expect("dir")).expect("fresh dir");
+    std::fs::write(blob(&fresh), vec![1u8; 2048]).expect("fresh blob");
+
+    let report = hub.gc_online(Duration::from_secs(3600)).await.expect("online clean-up");
+    assert_eq!(report.files, 1, "the stale orphan is collected");
+    assert_eq!(report.bytes, 4096);
+    assert_eq!(report.kept_recent, 1, "the fresh orphan is kept");
+    assert!(!blob(&stale).exists());
+    assert!(blob(&fresh).exists());
+    assert!(blob(&file.hash).exists(), "referenced content must never be collected");
+    assert_eq!(admin(&hub, "status")["files"], json!(1));
+
+    // the referenced file is still served
+    let (mut replica, _id, _) = pair_device(&hub, "replica", DeviceKind::Desktop).await;
+    replica.send(ClientMsg::FileWant { hash: file.hash.clone(), offset: 0 }).await;
+    let (offset, data, last) = replica
+        .recv_until(|m| match m {
+            HubMsg::FileChunk { offset, data, last, .. } => Some((*offset, data.clone(), *last)),
+            _ => None,
+        })
+        .await;
+    assert_eq!((offset, last), (0, true));
+    assert_eq!(STANDARD.decode(data).expect("chunk base64"), b"referenced content");
     hub.stop().await;
 }
