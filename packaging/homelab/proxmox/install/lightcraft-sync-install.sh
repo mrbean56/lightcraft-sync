@@ -85,5 +85,6 @@ printf '  Sync port:               7991 (TLS WebSocket, self-signed certificate)
 printf '  Pair a device:           lightcraft-sync pair qr --data %s --host %s\n' "$DATA_DIR" "$ip"
 printf '  Devices, revoke:         lightcraft-sync devices --data %s\n' "$DATA_DIR"
 printf '  Public name / proxy:     docs/reverse-proxy.md in the repository\n'
+printf '  Settings:                /etc/lightcraft-sync/config (LCS_NAME, LCS_LISTEN, LCS_ADMIN_LISTEN)\n'
 printf '  Back up:                 %s (records, snapshot, files, device secrets)\n' "$DATA_DIR"
 msg_ok "Done"

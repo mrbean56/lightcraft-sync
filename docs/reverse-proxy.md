@@ -1,8 +1,8 @@
 # Running the hub behind a reverse proxy
 
-The hub is one TLS WebSocket listener (port 7991) plus an admin UI listener (port 7992, plain HTTP,
-added with the hub web UI). Both can sit behind nginx, Caddy or Traefik, but the sync port needs
-three things that a default web-proxy config does not give it:
+The hub is one WebSocket listener (port 7991, TLS by default) plus an admin UI listener (port 7990,
+plain HTTP, added with the hub web UI). Both can sit behind nginx, Caddy or Traefik, but the sync port
+needs three things that a default web-proxy config does not give it:
 
 - **WebSocket upgrade** passed through, both headers and the connection itself.
 - **No short idle timeout.** Clients ping every 20 s and treat 60 s of silence as a dead link; a
@@ -17,17 +17,18 @@ three things that a default web-proxy config does not give it:
 Clients normally **pin the hub's certificate** (`hub-cert.pem`, SHA-256 fingerprint printed at first
 start and in `lightcraft-sync status`). Two workable topologies:
 
-| | A. Proxy terminates TLS | B. Proxy passes TLS through |
+| | A. Proxy terminates TLS | B. Proxy passes TLS through (default) |
 |---|---|---|
 | Public certificate | the proxy's (Let's Encrypt etc.) | the hub's self-signed one, unchanged |
-| Hub setting | `LCS_TLS_MODE=public` (clients trust the proxy's certificate) | `LCS_TLS_MODE=pin` (default) |
+| Hub setting | `serve --tls none` on a loopback or private address, plus `--pair-trust webpki` when pairing | nothing; TLS and pinning as shipped |
 | Proxy layer | HTTP: upgrade headers, timeouts, body size | TCP: SNI routing, no HTTP knowledge |
-| Needs | the public-certificate piece | its own public IP or port |
-| Admin UI | HTTP proxy to 7992 behind the same name | HTTP proxy to 7992, separate vhost |
+| Pairing | `pair qr --host <name> --port 443 --pair-trust webpki`, or `pair pin` | `pair pin`, or `pair qr --host <name>` |
+| Admin UI | HTTP proxy to 7990, separate LAN-only vhost | same, and nothing else changes |
 
-Mode B is the only one that keeps pinning end to end, so the fingerprint on the hub and in the app
-still match. Mode A is what most people want behind Caddy or a tunnel: the proxy owns the
-certificate and renewal, and the hub is told to accept a public certificate instead of a pin.
+Mode B keeps pinning end to end, so the fingerprint on the hub and in the app still match. Mode A is
+what most people want behind Caddy or a tunnel: the proxy owns the certificate and renewal, the hub
+speaks plain WebSocket where only the proxy can reach it, and clients check the proxy's public
+certificate (`--pair-trust webpki`) instead of pinning the hub's.
 
 The configs below show mode A. Mode B is at the end; it cannot share port 443 with an
 HTTP-terminating vhost, because nginx cannot both read and forward the same TLS stream.
@@ -36,15 +37,25 @@ HTTP-terminating vhost, because nginx cannot both read and forward the same TLS 
 
 | Port | Protocol | What |
 |------|----------|------|
-| 7991 | TLS + WebSocket | clients; the one that is proxied (mode A: as `https://`, verify off) |
-| 7992 | HTTP | admin UI and API; LAN only |
+| 7991 | WebSocket over TLS, or plain with `--tls none` | clients; the one that is proxied |
+| 7990 | HTTP | admin UI and API; loopback on a container host, LAN only elsewhere |
 
-The hub's own certificate lives in the data directory (`hub-cert.pem`, `hub-key.pem`) and never needs
-to leave it. Nothing else is exposed.
+With TLS on (the default), the hub's certificate lives in the data directory (`hub-cert.pem`,
+`hub-key.pem`) and never needs to leave it. With `--tls none` the hub has none: keep that listener on
+a loopback or private address, because the proxy is then the only thing standing between clients and
+a plain socket.
+
+In a container the admin UI is published on the host loopback by default, so the proxy has to run on
+the same host. A proxy on another machine needs `LCS_ADMIN_PORT` published on a LAN address instead
+(the sync port has no such problem: it is published normally).
 
 ## nginx
 
 Two server blocks, one name each. `map` goes in the `http` block.
+
+Start the hub so the proxy, not the internet, owns TLS:
+`lightcraft-sync serve --data … --listen 127.0.0.1:7991 --tls none` (in a container, bind
+`0.0.0.0:7991` and publish it on the host loopback).
 
 ```nginx
 # /etc/nginx/conf.d/lightcraft-websocket.conf  (http context)
@@ -66,19 +77,13 @@ server {
     client_max_body_size 0;
 
     location / {
-        proxy_pass https://203.0.113.10:7991;   # the hub, its own self-signed certificate
+        proxy_pass http://203.0.113.10:7991;   # the hub with --tls none, plain WebSocket
         proxy_http_version 1.1;
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection $connection_upgrade;
         proxy_set_header Host $host;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
-
-        # The upstream certificate is self-signed by design. Verify it by fingerprint instead if
-        # this hop crosses a network you do not trust:
-        #   proxy_ssl_verify on;
-        #   proxy_ssl_trusted_certificate /etc/ssl/certs/lightcraft-hub.pem;
-        proxy_ssl_verify off;
 
         # Well above the clients' 60 s dead-link threshold.
         proxy_read_timeout 3600s;
@@ -99,7 +104,7 @@ server {
         allow 203.0.113.0/24;
         deny all;
 
-        proxy_pass http://203.0.113.10:7992;
+        proxy_pass http://203.0.113.10:7990;
         proxy_http_version 1.1;
         proxy_set_header Host $host;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
@@ -119,9 +124,8 @@ TLS skip are what needs saying.
 
 ```caddyfile
 sync.example.com {
-	reverse_proxy https://203.0.113.10:7991 {
+	reverse_proxy http://203.0.113.10:7991 {
 		transport http {
-			tls_insecure_skip_verify   # self-signed hub certificate (mode A)
 			read_timeout 1h
 			write_timeout 1h
 		}
@@ -132,7 +136,7 @@ sync.example.com {
 lightcraft-admin.example.com {
 	@lan remote_ip 203.0.113.0/24   # replace with your LAN; documentation range
 	handle @lan {
-		reverse_proxy http://203.0.113.10:7992
+		reverse_proxy http://203.0.113.10:7990
 	}
 	handle {
 		respond "not available" 403
@@ -147,7 +151,7 @@ lightcraft-admin.example.com {
 ## Traefik
 
 File-provider dynamic configuration (v2 and v3). The static side needs the entrypoint and the file
-provider only.
+provider only. As in mode A, the hub runs with `--tls none` on a private address.
 
 ```yaml
 # dynamic.yml
@@ -171,16 +175,11 @@ http:
     lightcraft:
       loadBalancer:
         servers:
-          - url: https://203.0.113.10:7991
-        serversTransport: hub-tls
+          - url: http://203.0.113.10:7991     # the hub with --tls none
     lightcraft-admin:
       loadBalancer:
         servers:
-          - url: http://203.0.113.10:7992
-
-  serversTransports:
-    hub-tls:
-      insecureSkipVerify: true      # self-signed hub certificate (mode A)
+          - url: http://203.0.113.10:7990
 
   middlewares:
     lan-only:
@@ -209,8 +208,9 @@ If you prefer labels on the hub container instead of a file, the same four piece
 
 ## Mode B: pass TLS through (pinning stays end to end)
 
-Forward the TCP stream and route by SNI; the hub's certificate is what clients pin, so the proxy
-does not need it (and must not replace it). nginx' `stream` module does this without extra packages:
+This is the shipped behaviour: the hub serves TLS with its own certificate (`--tls self-signed`, the
+default) and clients pin the fingerprint. Forward the TCP stream and route by SNI; the proxy does not
+need the certificate (and must not replace it). nginx' `stream` module does this without extra packages:
 
 ```nginx
 # nginx.conf: stream { include /etc/nginx/stream.d/*.conf; }
@@ -246,19 +246,18 @@ The admin UI is a separate HTTP vhost in both modes; it has no pinning to preser
 
 ## Pairing with a public name
 
-The QR pairing URL is `lcsync://HOST:PORT/pair?…`, and the hub fills `PORT` with its own listen port
-(`7991`). Behind a proxy on 443 that URL is wrong unless the public port is 7991 as well, so:
+The QR pairing URL is `lcsync://HOST:PORT/pair?…`. `--host` sets the name and `--port` the port in
+that URL, so a proxy on 443 gets a URL that works from outside; `--pair-trust webpki` (mode A) makes
+the device check the proxy's public certificate instead of pinning the hub's.
 
-- **PIN pairing is the safe choice through a proxy.** It prints a 6-digit PIN and no address; the
-  device connects to the name and port the user types (`sync.example.com`, 443).
+```sh
+# Mode A, behind the proxy on 443
+lightcraft-sync pair qr --data /var/lib/lightcraft-sync \
+    --host sync.example.com --port 443 --pair-trust webpki
 
-  ```sh
-  lightcraft-sync pair pin --data /var/lib/lightcraft-sync
-  ```
-
-- **QR pairing through a proxy** needs the URL minted with the public port. Until
-  `pair qr --port <port>` exists (proposed in `docs/release-interfaces.md`), forward 7991 as well,
-  or mint the QR on the LAN with `--host <lan-address>` and pair there first.
+# Either mode, no URL at all: the device connects to the name and port the user types
+lightcraft-sync pair pin --data /var/lib/lightcraft-sync
+```
 
 In a container the commands run inside it:
 `docker exec -it lightcraft-sync lightcraft-sync pair pin --data /data`.

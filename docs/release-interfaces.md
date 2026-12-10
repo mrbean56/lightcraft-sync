@@ -6,59 +6,73 @@ another piece's section. Where a name was needed before the owning piece existed
 
 ## Homelab templates and reverse proxy (piece 5)
 
+The names below are the ones the container image and the native package already implement (piece 4).
+The templates under `packaging/homelab/` and `docs/reverse-proxy.md` use them verbatim.
+
 ### Ports
 
 | Port | Proto | Purpose | Owner |
 |------|-------|---------|-------|
 | 7991 | TCP | hub: TLS + WebSocket, clients pin the certificate | fixed (`DEFAULT_PORT` in `crates/sync-proto`) |
-| 7992 | TCP | admin web UI + API, plain HTTP, meant for the LAN | hub web UI (piece 1) — **proposal** |
+| 7990 | TCP | admin web UI, plain HTTP | hub web UI (piece 1), `LCS_ADMIN_LISTEN` |
 
-The admin listener stays off the hub's public name. Every reverse-proxy example in
-`docs/reverse-proxy.md` restricts the admin host to the LAN by default.
+In a container the admin UI listens on `0.0.0.0:7990` and is published on the **host loopback**
+(`127.0.0.1:7990`) by default, so a reverse proxy on the same host can reach it and nothing else can.
+On a native install it defaults to `127.0.0.1:7990`. Every proxy example in `docs/reverse-proxy.md`
+restricts the admin name to the LAN as well.
 
-### Container environment variables
+The image of 2026-12-10 exposes 7990 but does not listen on it yet: the admin UI is the hub web UI
+piece, and `lightcraft-sync health` is what the image's `HEALTHCHECK` calls today.
 
-Implemented by the image entrypoint (piece 4); the homelab templates pass only these. Until the
-entrypoint exists, the same values are the `serve` arguments:
+### Container environment
 
-| Variable | Default in container | `serve` argument |
-|----------|----------------------|------------------|
-| `LCS_DATA_DIR` | `/data` | `--data` |
-| `LCS_LISTEN` | `0.0.0.0:7991` | `--listen` |
-| `LCS_NAME` | `lightcraft-sync` | `--name` |
-| `LCS_ADMIN_LISTEN` | `0.0.0.0:7992` (in container; the host port decides exposure) | — (piece 1) |
-| `LCS_PUID` / `LCS_PGID` | `1000` / `1000` | — (file ownership) |
-| `LCS_UMASK` | `0077` | — |
+Passed to the image; `PUID`/`PGID` are consumed by the entrypoint, the rest become `serve` arguments.
 
-`LCS_TLS_MODE` (`pin` | `public`) belongs to the public-certificate piece; the proxy examples use
-`public` when TLS terminates at the proxy, and L4 passthrough when it is `pin`. Nothing in this
-piece sets it.
+| Variable | Default in container | Meaning |
+|----------|----------------------|---------|
+| `LCS_DATA` | `/data` | store root (`devices.json`, `records.log`, `files/…`) |
+| `LCS_LISTEN` | `0.0.0.0:7991` | sync listener |
+| `LCS_NAME` | `lightcraft-sync` | name shown to clients and in `status` |
+| `LCS_ADMIN_LISTEN` | `127.0.0.1:7990` upstream; set `0.0.0.0:7990` in a container so the published port reaches it | admin UI (piece 1) |
+| `PUID` / `PGID` | `1000` / `1000` | owner of `/data`; the entrypoint chowns the top level only |
 
-Pairing is local by design (the admin Unix socket, `admin.sock`, inside the data directory). In a
-container it runs as
-`docker exec -it lightcraft-sync lightcraft-sync pair qr --data /data --host <public host>`, and
-`--host` must be the name clients use (the proxy name), not the container address.
+Health: the image ships `HEALTHCHECK CMD ["lightcraft-sync", "health"]`. Host-side compose variables
+(`packaging/docker/.env.example`): `LCS_TAG`, `LCS_PORT`, `LCS_ADMIN_PORT`, `LCS_DATA_DIR` (host bind
+path), `LCS_NAME`, `PUID`, `PGID` — not passed to the hub except where they name the same thing.
 
-### Pairing URL port (proposal)
+Pairing goes through the admin Unix socket inside the store, so in a container it runs as
+`docker exec -it lightcraft-sync lightcraft-sync pair pin --data /data` (or `pair qr --host <name>`).
 
-`pair qr` builds `lcsync://<host>:<hub listen port>/pair?…`, so behind a proxy on 443 the QR points at
-7991 unless that port is also published. Proposal: `pair qr --port <u16>` (default: the listen port)
-or `--host <name:port>`. Until it exists, `pair pin` is the way to pair through a proxy: the PIN
-carries no address, and the device connects to the name and port the user types.
+### TLS, path and pairing flags (piece 2)
+
+`serve [--tls self-signed|none] [--ws-path PATH]` and
+`pair qr [--host HOST] [--port PORT] [--pair-trust pinned|webpki]`.
+
+- `--tls none` serves plain WebSocket for a TLS-terminating proxy or tunnel; it must stay on a
+  loopback or private address, and `docs/reverse-proxy.md` mode A is built on it.
+- `pair qr --port` sets the port in the pairing URL, so a proxy on 443 mints a URL that works.
+- `--pair-trust webpki` makes the device check the hostname's public certificate instead of pinning
+  the hub's; leave it at `pinned` when TLS passes through.
+
+These are flags only so far, with no environment variable. A container behind a proxy passes them as
+the command, which overrides the image's default `serve`:
+`command: ["serve", "--tls", "none", "--pair-trust", "webpki"]`. If piece 4 adds variables, the names
+to use are `LCS_TLS` and `LCS_PAIR_TRUST` (plus `LCS_WS_PATH`); add them here first.
 
 ### Native layout (the `.deb` the LXC installer consumes)
 
 | Path | Content |
 |------|---------|
-| `/usr/bin/lightcraft-sync` | hub binary |
-| `/lib/systemd/system/lightcraft-sync.service` | unit, `User=lightcraft`, `ExecStart=/usr/bin/lightcraft-sync serve --data /var/lib/lightcraft-sync --listen 0.0.0.0:7991` |
-| `/etc/lightcraft-sync/env` | optional `EnvironmentFile`; the unit must tolerate it missing |
-| `/var/lib/lightcraft-sync` | data directory, mode 0700, owner `lightcraft` |
+| `/usr/bin/lightcraft-sync` | hub binary (`serve`, `pair`, `devices`, `revoke`, `status`, `health`, `gc`) |
+| `/usr/lib/systemd/system/lightcraft-sync.service` | unit; `User=lightcraft-sync`, `StateDirectory=lightcraft-sync`, `ExecStart=/usr/bin/lightcraft-sync serve` |
+| `/etc/lightcraft-sync/config` | `EnvironmentFile`, `LCS_*` key=value lines, mode 0640 |
+| `/var/lib/lightcraft-sync` | store, mode 0700, owner `lightcraft-sync` (sysusers) |
 
-Package asset name: `lightcraft-sync_<deb-version>_<arch>.deb`, arch `amd64` or `arm64`, attached to
-the GitHub release (tag `v<version>`). The LXC installer resolves the asset by that pattern from the
-GitHub API instead of building the file name, because a pre-release version such as
-`0.22.0-sync.1` is normalized to `0.22.0~sync.1` inside the `.deb` name.
+The package's postinst enables and starts the unit; the installer only has to install the file.
+Asset name: `lightcraft-sync_<deb-version>_<arch>.deb`, arch `amd64`, `arm64`, `armhf` or `riscv64`,
+attached to the GitHub release (tag `v<version>`). The LXC installer resolves the asset by that
+pattern from the GitHub API instead of building the file name, because a pre-release is normalized
+inside the package (`0.22.0-sync.1` → `0.22.0~sync.1`).
 
 ### Container image
 
