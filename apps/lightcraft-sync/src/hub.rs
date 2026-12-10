@@ -102,6 +102,10 @@ pub struct Config {
     /// Largest WebSocket message accepted (a snapshot can be tens of MB). Defaults to the
     /// protocol's [`MAX_MESSAGE`], which the client also uses.
     pub max_frame: usize,
+    /// Public host and port a pairing QR advertises when the hub is reached through a tunnel
+    /// (`--public-url` / `LCS_PUBLIC_URL`), e.g. `("sync.example.com", 443)`. `None` keeps the
+    /// address the `pair qr` command guesses on the LAN.
+    pub public_url: Option<(String, u16)>,
     /// Test hook: every upload chunk write takes at least this long, standing in for the copy
     /// test's HDD. Zero in production.
     pub disk_pause: Duration,
@@ -127,6 +131,7 @@ impl Default for Config {
             handover_wait: Duration::from_secs(10),
             chunk: CHUNK,
             max_frame: MAX_MESSAGE,
+            public_url: None,
             disk_pause: Duration::ZERO,
             admin: Some(AdminConfig { listen: SocketAddr::from(([127, 0, 0, 1], 0)), ..AdminConfig::default() }),
         }
@@ -1393,6 +1398,8 @@ impl HubState {
             "snapshot": self.store.snapshot.is_some(),
             "files": self.store.files.files(FilePolicy::Full).len(),
             "epoch": self.store.epoch,
+            "public_url": self.cfg.public_url.as_ref().map(|(host, port)| format!("{host}:{port}")),
+            "max_message": self.cfg.max_frame,
             "lease": self.lease_info(),
             "devices": self.device_json(),
         })
@@ -1548,6 +1555,13 @@ impl Hub {
             TlsMode::None => None,
         };
         let fingerprint = identity.fingerprint.clone();
+        if let Some((host, port)) = &config.public_url {
+            log::info!(
+                "public URL: {host}:{port} — pairing QRs advertise it; a TLS-terminating tunnel (Tailscale Serve/Funnel, Cloudflare) needs the client's public-certificate trust mode"
+            );
+        } else {
+            log::info!("public URL: none (pairing QRs use the LAN address; see docs/tunnels.md)");
+        }
         let state = Arc::new(Mutex::new(HubState::new(config, store, fingerprint.clone(), identity.fingerprint_raw)));
         let (shutdown, _) = broadcast::channel::<()>(1);
         // Bind the admin UI before anything else is spawned: a port already in use is a start

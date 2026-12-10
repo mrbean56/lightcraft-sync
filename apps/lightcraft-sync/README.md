@@ -30,7 +30,9 @@ fingerprint (SHA-256, hex). The client pins that fingerprint; there is no PKI. R
 certificate, so paired devices keep trusting the hub.
 
 `--listen` should be a LAN or Tailscale address; port 7991 is deliberately not a public web port.
-Binding `0.0.0.0` relies on the router/firewall not forwarding 7991.
+Binding `0.0.0.0` relies on the router/firewall not forwarding 7991. To reach it from outside the
+LAN without a port forward, use a Tailscale Serve/Funnel or a Cloudflare Tunnel — see
+[`docs/tunnels.md`](../../docs/tunnels.md).
 
 ### Behind a reverse proxy or tunnel
 
@@ -59,6 +61,19 @@ proxy can and cannot see.
 
 A private certificate authority is not trusted in `webpki` mode (the public roots are); on a LAN,
 keep the default pinned mode instead.
+
+### Public URL and message size
+
+```sh
+lightcraft-sync serve --data DIR --public-url https://sync.example.com --max-message 95MiB
+# same as: LCS_PUBLIC_URL=… LCS_MAX_MESSAGE=95MiB
+```
+
+- `--public-url` makes a pairing QR advertise that host and port instead of the LAN guess. Without
+  it, `pair qr` uses the address of the interface it sees. `--host` / `--port` on `pair qr` still
+  override it, and `status` shows it.
+- `--max-message` caps the largest accepted WebSocket message (default 256 MiB). Behind Cloudflare's
+  free plan, keep it under the 100 MB request-body cap; file data already travels in 1 MiB chunks.
 
 
 ### Data directory
@@ -149,10 +164,11 @@ lightcraft-sync pair qr --data /var/lib/lightcraft-sync [--host HUB_ADDRESS] [--
 ```
 
 Prints `lcsync://HUB_ADDRESS:7991/pair?t=…&fp=…` as a terminal QR (unicode), and saves
-`pair-qr.png` + `pair-qr.svg` in the data directory. Without `--host` the hub's LAN address is
-guessed from the routing table; pass `--host` when that guess is wrong. Behind a proxy, pass the
-public hostname and `--port 443`; with `--pair-trust webpki` the link is
-`lcsync://HOST:443/pair?t=…&trust=webpki` (no fingerprint).
+`pair-qr.png` + `pair-qr.svg` in the data directory. Without `--host` the hub's public URL is used
+when one is configured (`--public-url`), and otherwise the LAN address is guessed from the routing
+table; pass `--host` when that guess is wrong. Behind a proxy, pass the public hostname and
+`--port 443`; with `--pair-trust webpki` the link is `lcsync://HOST:443/pair?t=…&trust=webpki`
+(no fingerprint).
 
 **PIN** (6 digits, 2 minutes, 5 attempts in total, SPAKE2 so the PIN cannot be brute-forced
 offline):

@@ -416,6 +416,26 @@ async fn qr_pairing_is_single_use_and_hello_checks_the_proof() {
 }
 
 #[tokio::test]
+async fn a_public_url_is_advertised_in_pairing_qrs() {
+    let dir = TempDir::new();
+    let mut config = fast();
+    config.public_url = Some(("sync.example.com".into(), 443));
+    let hub = Hub::start(config, dir.path()).await.expect("hub starts");
+
+    assert_eq!(admin(&hub, "status")["public_url"], json!("sync.example.com:443"));
+    let answer = hub.admin(json!({ "cmd": "pair-qr" }));
+    assert_eq!(answer["ok"], Value::Bool(true));
+    let url = answer["url"].as_str().expect("url");
+    assert!(url.starts_with("lcsync://sync.example.com:443/pair?t="), "{url}");
+    assert!(url.contains(&format!("fp={}", hub.fingerprint())), "{url}");
+
+    // An explicit host and port still win: the same hub can print a LAN QR.
+    let answer = hub.admin(json!({ "cmd": "pair-qr", "host": "203.0.113.5", "port": 7991 }));
+    assert!(answer["url"].as_str().expect("url").starts_with("lcsync://203.0.113.5:7991/pair?t="), "{answer}");
+    hub.stop().await;
+}
+
+#[tokio::test]
 async fn pin_pairing_matches_the_verification_code_and_refuses_wrong_pins() {
     let dir = TempDir::new();
     let hub = start(&dir).await;

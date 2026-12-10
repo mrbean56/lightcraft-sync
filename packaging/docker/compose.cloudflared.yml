@@ -1,0 +1,25 @@
+# Cloudflare Tunnel sidecar for the LightCraft Sync hub: an overlay on packaging/docker/compose.yml.
+#
+#   TUNNEL_TOKEN=... LCS_PUBLIC_URL=https://sync.example.com \
+#     docker compose -f packaging/docker/compose.yml \
+#                    -f packaging/docker/compose.cloudflared.yml \
+#                    --profile cloudflared up -d
+#
+# Ingress lives in the Cloudflare Zero Trust dashboard for a token-managed tunnel (see
+# packaging/docker/cloudflared/config.example.yml for the equivalent locally-managed file):
+#
+#   sync.example.com   -> https://hub:7991   (No TLS Verify: the hub's certificate is self-signed)
+#   admin.example.com  -> http://hub:7992    (put Cloudflare Access in front of it)
+#
+# A tunnel terminates TLS at Cloudflare's edge, so clients need the public-certificate trust mode
+# and the hub's pairing QR must advertise the edge through LCS_PUBLIC_URL. See docs/tunnels.md.
+services:
+  cloudflared:
+    profiles: ["cloudflared"]
+    image: cloudflare/cloudflared:latest
+    restart: unless-stopped
+    command: tunnel --no-autoupdate run
+    environment:
+      TUNNEL_TOKEN: ${TUNNEL_TOKEN:?set TUNNEL_TOKEN from the Cloudflare Zero Trust dashboard}
+    depends_on:
+      - hub
