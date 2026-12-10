@@ -296,6 +296,13 @@ pub enum Dialog {
         pin: String,
         /// "qr" or "pin": which pairing form is shown.
         mode: String,
+        /// PIN pairing: "pinned" (the hub's own certificate, the default) or "webpki" (a reverse
+        /// proxy or tunnel terminates TLS and presents a public certificate).
+        #[serde(default)]
+        trust: String,
+        /// PIN pairing behind a proxy: the WebSocket path the hub serves; empty means /sync.
+        #[serde(default)]
+        path: String,
         /// "Take over" was pressed for an offline holder: ask before forcing it.
         #[serde(default)]
         force_confirm: bool,

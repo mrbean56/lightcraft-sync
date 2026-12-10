@@ -30,8 +30,36 @@ fingerprint (SHA-256, hex). The client pins that fingerprint; there is no PKI. R
 certificate, so paired devices keep trusting the hub.
 
 `--listen` should be a LAN or Tailscale address; port 7991 is deliberately not a public web port.
-Binding `0.0.0.0` relies on the router/firewall not forwarding 7991. Phase 2 adds a public-hostname
-trust mode for a reverse proxy or tunnel.
+Binding `0.0.0.0` relies on the router/firewall not forwarding 7991.
+
+### Behind a reverse proxy or tunnel
+
+A hub that is reached through Cloudflare Tunnel, Tailscale Serve/Funnel, or nginx/Caddy/Traefik can
+let the proxy terminate TLS and listen plain WebSocket on a loopback or private address:
+
+```sh
+lightcraft-sync serve --data /var/lib/lightcraft-sync \
+    --listen 127.0.0.1:7991 --tls none --ws-path /sync --pair-trust webpki
+lightcraft-sync pair qr --data /var/lib/lightcraft-sync --host hub.example.com --port 443
+```
+
+- `--tls none` serves plain WebSocket; the proxy answers `wss://hub.example.com/sync` and forwards to
+  `ws://127.0.0.1:7991/sync`. Do not expose that port.
+- `--pair-trust webpki` makes pairing links carry `trust=webpki` instead of a fingerprint: devices
+  check the hostname's public certificate (Cloudflare's, Tailscale's, or a Let's Encrypt one) against
+  the WebPKI roots instead of pinning the hub's own certificate.
+- `--ws-path` is the one path the hub accepts (404 otherwise), so a proxy can route just that.
+  Pairing links carry it (`&p=/sync`) when it is not the default.
+- The hub still creates `hub-cert.pem`/`hub-key.pem` and keeps that identity across restarts: it is
+  what PIN pairing binds, so switching modes needs no re-pairing.
+
+Devices are authenticated the same way in both modes: pairing plus the per-device HMAC secret. A
+plain hub is not an open library — see `docs/security-model.md` for the threat model and what the
+proxy can and cannot see.
+
+A private certificate authority is not trusted in `webpki` mode (the public roots are); on a LAN,
+keep the default pinned mode instead.
+
 
 ### Data directory
 
@@ -117,12 +145,14 @@ Partial uploads in `files/tmp` are never touched. The `gc` subcommand remains fo
 **QR** (10-minute, single-use token):
 
 ```sh
-lightcraft-sync pair qr --data /var/lib/lightcraft-sync [--host HUB_ADDRESS]
+lightcraft-sync pair qr --data /var/lib/lightcraft-sync [--host HUB_ADDRESS] [--port PORT]
 ```
 
 Prints `lcsync://HUB_ADDRESS:7991/pair?t=…&fp=…` as a terminal QR (unicode), and saves
 `pair-qr.png` + `pair-qr.svg` in the data directory. Without `--host` the hub's LAN address is
-guessed from the routing table; pass `--host` when that guess is wrong.
+guessed from the routing table; pass `--host` when that guess is wrong. Behind a proxy, pass the
+public hostname and `--port 443`; with `--pair-trust webpki` the link is
+`lcsync://HOST:443/pair?t=…&trust=webpki` (no fingerprint).
 
 **PIN** (6 digits, 2 minutes, 5 attempts in total, SPAKE2 so the PIN cannot be brute-forced
 offline):
@@ -177,7 +207,12 @@ Docker and other install methods are stubbed in the root README.
   Helper: `lightcraft_sync_proto::device_proof`.
 - **Pairing MACs**: `base64(HMAC-SHA256(spake_key, "confirm-hub"‖fp_raw))` from the hub,
   `"confirm-client"‖fp_raw` from the client, where `fp_raw` is the raw 32-byte SHA-256 of the hub
-  certificate DER (helpers `pair_mac`, `pin_verification_code`).
+  certificate DER (helpers `pair_mac`, `pin_verification_code`). The hub also sends that hash as
+  `PairPin.id` (lowercase hex), because a device behind a TLS-terminating proxy sees the proxy's
+  certificate: a `webpki` client checks the MAC and the code against `id`.
+- **Pairing link**: `lcsync://HOST[:PORT]/pair?t=TOKEN[&fp=HEX][&trust=webpki][&p=PATH]` — `fp` for a
+  pinned hub, `trust=webpki` for a proxy or tunnel, `p` for a non-default WebSocket path
+  (`lightcraft_sync_proto::PairLink`).
 - **Catch-up**: `have` ahead of the hub, same seq with another checksum, or behind the snapshot’s
   position all get `Snapshot`; otherwise `Records { prev: have, … }`.
 - **Records** must carry the current lease epoch and `prev == hub head`; otherwise `StaleEpoch` /
@@ -209,9 +244,12 @@ covering QR and PIN pairing (including wrong PIN and the attempt limit), auth fa
 grant/deny/renew/expiry + lock delay, idle and prompt handover, force-take with
 `LeaseLost`/`StaleEpoch`, fan-out to two replicas, catch-up, snapshot fallback, resumable file
 transfer, hub restart, the admin socket, web-UI rename/revoke/force-release and online clean-up
-against a live store. `tests/webui/main.rs` drives the admin HTTP interface with a one-request HTTP
-client: first-run setup token, login and its rate limit, cookie flags, CSRF on every POST, the pages,
-QR/PIN pairing and the clean-up button.
+against a live store. It also runs a hub in `--tls none` mode behind a local TLS-terminating test
+proxy (a test CA, QR and PIN pairing, a lease), checks that the plain transport refuses everything
+without a paired device key, and checks that only the configured WebSocket path upgrades.
+`tests/webui/main.rs` drives the admin HTTP interface with a one-request HTTP client: first-run
+setup token, login and its rate limit, cookie flags, CSRF on every POST, the pages, QR/PIN pairing
+and the clean-up button.
 
 ## Notes
 

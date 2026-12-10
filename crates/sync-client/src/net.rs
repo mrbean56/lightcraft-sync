@@ -1,8 +1,14 @@
-//! Transport: a TLS connection pinned to the hub certificate, with a WebSocket on top.
+//! Transport: a WebSocket over TLS, with the hub authenticated one of two ways.
 //!
-//! There is no PKI here: the only accepted certificate is the one whose SHA-256 (of the DER) the
-//! QR code or the PIN exchange gave us. PIN pairing connects with [`Pin::Any`] because the hub is
-//! authenticated by the SPAKE2 MAC instead, and the fingerprint is read from the connection.
+//! * **Pinned** (the default, [`crate::TrustMode::Pinned`]): the only accepted certificate is the
+//!   one whose SHA-256 (of the DER) the QR code or the PIN exchange gave us. No PKI is involved.
+//! * **WebPKI** ([`crate::TrustMode::WebPki`]): the server certificate must chain to the public
+//!   roots for the hostname, because a reverse proxy or tunnel terminates TLS in front of the hub.
+//!   The device is still authenticated by its pairing: an attacker able to obtain a certificate for
+//!   the name cannot use the library without a paired device key.
+//!
+//! PIN pairing connects with [`Pin::Any`] because the hub is authenticated by the SPAKE2 MAC
+//! instead, and the fingerprint is read from the connection.
 
 use std::sync::Arc;
 
@@ -37,6 +43,8 @@ pub(crate) enum Pin {
     Pinned([u8; 32]),
     /// Any certificate (PIN pairing: the SPAKE2 MAC proves the hub instead).
     Any,
+    /// A WebPKI certificate for the hostname, checked against the public roots.
+    WebPki,
 }
 
 #[derive(Debug)]
@@ -63,6 +71,8 @@ impl ServerCertVerifier for PinnedVerifier {
                     Err(TlsError::InvalidCertificate(rustls::CertificateError::ApplicationVerificationFailure))
                 }
             }
+            // a WebPKI pin is checked by the root-store verifier, never by this one
+            Pin::WebPki => Err(TlsError::InvalidCertificate(rustls::CertificateError::ApplicationVerificationFailure)),
         }
     }
 
@@ -89,33 +99,68 @@ impl ServerCertVerifier for PinnedVerifier {
     }
 }
 
-fn client_config(pin: Pin) -> Result<Arc<rustls::ClientConfig>, Error> {
+fn client_config(pin: Pin, extra_roots: Option<&[u8]>) -> Result<Arc<rustls::ClientConfig>, Error> {
     let provider = ring::default_provider();
-    let verifier = PinnedVerifier { pin, algs: provider.signature_verification_algorithms };
-    let cfg = rustls::ClientConfig::builder_with_provider(Arc::new(provider))
+    let builder = rustls::ClientConfig::builder_with_provider(Arc::new(provider.clone()))
         .with_protocol_versions(&[&rustls::version::TLS13, &rustls::version::TLS12])
-        .map_err(|e| Error::Tls(e.to_string()))?
-        .dangerous()
-        .with_custom_certificate_verifier(Arc::new(verifier))
-        .with_no_client_auth();
+        .map_err(|e| Error::Tls(e.to_string()))?;
+    let cfg = match pin {
+        Pin::WebPki => builder.with_root_certificates(public_roots(extra_roots)?).with_no_client_auth(),
+        pin => {
+            let verifier = PinnedVerifier { pin, algs: provider.signature_verification_algorithms };
+            builder.dangerous().with_custom_certificate_verifier(Arc::new(verifier)).with_no_client_auth()
+        }
+    };
     Ok(Arc::new(cfg))
+}
+
+/// The WebPKI roots: the public set, plus (tests only, and a private CA chosen by the caller) the
+/// PEM certificates in `extra`.
+fn public_roots(extra: Option<&[u8]>) -> Result<rustls::RootCertStore, Error> {
+    let mut roots = rustls::RootCertStore::empty();
+    roots.roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    if let Some(pem) = extra {
+        for cert in rustls_pemfile::certs(&mut &pem[..]) {
+            let cert = cert.map_err(|e| Error::Tls(format!("extra CA: {e}")))?;
+            roots.add(cert).map_err(|e| Error::Tls(format!("extra CA: {e}")))?;
+        }
+    }
+    Ok(roots)
 }
 
 fn server_name(host: &str) -> Result<ServerName<'static>, Error> {
     ServerName::try_from(host.to_string()).map_err(|e| Error::Tls(format!("host {host}: {e}")))
 }
 
-/// Connect, check the pin, and upgrade to a WebSocket. Returns the socket and the certificate
-/// fingerprint actually presented (equal to the pin when pinned).
-pub(crate) async fn connect(host: &str, port: u16, pin: Pin) -> Result<(WebSocketStream<TlsStream<TcpStream>>, [u8; 32]), Error> {
+/// Connect, check the certificate, and upgrade to a WebSocket at `path`. Returns the socket and the
+/// certificate fingerprint actually presented (equal to the pin when pinned).
+pub(crate) async fn connect(host: &str, port: u16, path: &str, pin: Pin) -> Result<(WebSocketStream<TlsStream<TcpStream>>, [u8; 32]), Error> {
+    connect_with_roots(host, port, path, pin, None).await
+}
+
+/// [`connect`] with extra PEM roots next to the public ones: the tests' certificate authority,
+/// standing in for the public WebPKI a reverse proxy or tunnel presents in production.
+pub(crate) async fn connect_with_roots(
+    host: &str,
+    port: u16,
+    path: &str,
+    pin: Pin,
+    extra_roots: Option<&[u8]>,
+) -> Result<(WebSocketStream<TlsStream<TcpStream>>, [u8; 32]), Error> {
     // an unreachable hub (DNS done, no answer) must not hold the client thread for minutes
-    match tokio::time::timeout(std::time::Duration::from_secs(10), connect_within(host, port, pin)).await {
+    match tokio::time::timeout(std::time::Duration::from_secs(10), connect_within(host, port, path, pin, extra_roots)).await {
         Ok(result) => result,
         Err(_) => Err(Error::Timeout),
     }
 }
 
-async fn connect_within(host: &str, port: u16, pin: Pin) -> Result<(WebSocketStream<TlsStream<TcpStream>>, [u8; 32]), Error> {
+async fn connect_within(
+    host: &str,
+    port: u16,
+    path: &str,
+    pin: Pin,
+    extra_roots: Option<&[u8]>,
+) -> Result<(WebSocketStream<TlsStream<TcpStream>>, [u8; 32]), Error> {
     let addr = tokio::net::lookup_host((host, port))
         .await
         .map_err(Error::Io)?
@@ -123,9 +168,10 @@ async fn connect_within(host: &str, port: u16, pin: Pin) -> Result<(WebSocketStr
         .ok_or_else(|| Error::Unreachable(format!("{host}:{port} resolves to nothing")))?;
     let tcp = TcpStream::connect(addr).await.map_err(Error::Io)?;
     let _ = tcp.set_nodelay(true);
-    let tls = TlsConnector::from(client_config(pin)?).connect(server_name(host)?, tcp).await.map_err(|e| Error::Tls(e.to_string()))?;
+    let tls = TlsConnector::from(client_config(pin, extra_roots)?).connect(server_name(host)?, tcp).await.map_err(|e| Error::Tls(e.to_string()))?;
     let fp = peer_fingerprint(&tls)?;
-    let url = format!("wss://{host}:{port}{WS_PATH}");
+    let path = if path.is_empty() { WS_PATH } else { path };
+    let url = format!("wss://{host}:{port}{path}");
     let (ws, _response) = tokio_tungstenite::client_async_with_config(url, tls, Some(ws_config())).await.map_err(|e| Error::Ws(e.to_string()))?;
     Ok((ws, fp))
 }

@@ -1984,19 +1984,35 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Pair with the hub's PIN; returns its verification code (the hub must show the same). */
-    suspend fun syncPairPin(host: String, port: Int, pin: String): Result<String> {
+    suspend fun syncPairPin(
+        host: String,
+        port: Int,
+        pin: String,
+        trust: String = "pinned",
+        path: String = "",
+    ): Result<String> {
         val e = engine ?: return Result.failure(IllegalStateException("the library is still opening"))
         return runCatching {
-            withContext(Dispatchers.IO) { e.session.syncPairPin(host, port.toUShort(), pin, null) }
-        }.onSuccess {
-            // paired: start at once, catching up while the code is on screen
-            withContext(Dispatchers.IO) {
-                runCatching {
-                    e.session.syncStart(Build.MODEL.ifBlank { "Phone" }, "previews")
-                    e.session.syncSetForeground(foreground, editor != null)
-                }
-                if (runCatching { e.session.syncSettings().background }.getOrDefault(true)) SyncService.start(getApplication())
+            withContext(Dispatchers.IO) { e.session.syncPairPinTrust(host, port.toUShort(), path, pin, trust, null) }
+        }.onSuccess { afterPair(e) }
+    }
+
+    /** Pair from the hub's `lcsync://` link: it carries the trust mode, the path and the token. */
+    suspend fun syncPairLink(link: String): Result<Unit> {
+        val e = engine ?: return Result.failure(IllegalStateException("the library is still opening"))
+        return runCatching {
+            withContext(Dispatchers.IO) { e.session.syncPairLink(link, Build.MODEL.ifBlank { "Phone" }) }
+        }.onSuccess { afterPair(e) }
+    }
+
+    /** A pairing succeeded: start at once, catching up while the code is on screen. */
+    private suspend fun afterPair(e: Engine) {
+        withContext(Dispatchers.IO) {
+            runCatching {
+                e.session.syncStart(Build.MODEL.ifBlank { "Phone" }, "previews")
+                e.session.syncSetForeground(foreground, editor != null)
             }
+            if (runCatching { e.session.syncSettings().background }.getOrDefault(true)) SyncService.start(getApplication())
         }
     }
 

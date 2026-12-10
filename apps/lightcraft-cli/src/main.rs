@@ -1314,6 +1314,8 @@ fn sync(args: &[String]) -> Result<(), String> {
                     "paired": true,
                     "library": library.display().to_string(),
                     "hub": format!("{}:{}", c.host, c.port),
+                    "trust": c.trust,
+                    "path": c.ws_path(),
                     "device": c.device.0,
                     "fingerprint": c.fingerprint,
                     "position": s.as_ref().map(|s| s.position.seq).unwrap_or(0),

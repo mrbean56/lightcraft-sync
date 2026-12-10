@@ -8,10 +8,10 @@ use std::time::Duration;
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use futures_util::{SinkExt, StreamExt};
-use lightcraft_sync::{Config, Hub, PinOutcome};
+use lightcraft_sync::{Config, Hub, PinOutcome, TlsMode};
 use lightcraft_sync_proto::{
-    ClientMsg, DeviceId, DeviceKind, ErrorCode, FilePolicy, FileRef, HubMsg, PAIR_IDENTITY, PROTOCOL, PROTOCOL_MIN, PairMethod, PairSide, Position,
-    Record, device_proof, pair_mac, pin_verification_code,
+    ClientMsg, DeviceId, DeviceKind, ErrorCode, FilePolicy, FileRef, HubMsg, PAIR_IDENTITY, PROTOCOL, PROTOCOL_MIN, PairLink, PairMethod, PairSide,
+    Position, Record, TrustMode, WS_PATH, device_proof, pair_mac, pin_verification_code,
 };
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
@@ -82,6 +82,16 @@ fn fast() -> Config {
 
 async fn start(dir: &TempDir) -> Hub {
     Hub::start(fast(), dir.path()).await.expect("hub starts")
+}
+
+/// A hub exposed the way a reverse proxy or tunnel wants it: plain WebSocket on a private address,
+/// public hostname and certificate handled in front. The pairing link says so.
+fn behind_proxy() -> Config {
+    Config { tls: TlsMode::None, pair_trust: TrustMode::WebPki, ..fast() }
+}
+
+async fn start_behind_proxy(dir: &TempDir) -> Hub {
+    Hub::start(behind_proxy(), dir.path()).await.expect("plain hub starts")
 }
 
 // ---- pinned-verifier TLS client --------------------------------------------------------------
@@ -170,6 +180,12 @@ async fn connect(hub: &Hub) -> Client {
 }
 
 impl Client {
+    /// Wrap a socket opened some other way (through the test proxy) with the identity the pairing
+    /// exchange will check MACs against: the hub's certificate hash, which the hub also sends.
+    fn wrap(ws: Socket, fingerprint_raw: [u8; 32]) -> Client {
+        Client { ws, fingerprint_raw }
+    }
+
     async fn send(&mut self, msg: ClientMsg) {
         self.ws.send(Message::Text(serde_json::to_string(&msg).expect("serialize").into())).await.expect("send");
     }
@@ -263,17 +279,23 @@ impl Client {
         let _ = self.challenge().await;
         let (state, message) = Spake2::<Ed25519Group>::start_symmetric(&Password::new(pin.as_bytes()), &Identity::new(PAIR_IDENTITY.as_bytes()));
         self.send(ClientMsg::Pair { pair: PairMethod::Pin { spake: STANDARD.encode(&message) }, name: name.into(), kind }).await;
-        let (hub_message, mac) = match self.next().await {
-            HubMsg::PairPin { spake, mac } => (STANDARD.decode(spake).expect("spake base64"), mac),
+        let (hub_message, mac, id) = match self.next().await {
+            HubMsg::PairPin { spake, mac, id } => (STANDARD.decode(spake).expect("spake base64"), mac, id),
             HubMsg::Error { message, .. } => return Err(message),
             other => panic!("expected PairPin, got {other:?}"),
         };
+        // the hub's identity hash it sends: the same as the one we pinned when it terminates TLS
+        // itself, and the only one we can check when a proxy does
+        let identity = id.as_deref().map(raw_fingerprint).unwrap_or(self.fingerprint_raw);
+        if let Some(id) = id.as_deref() {
+            assert_eq!(raw_fingerprint(id), self.fingerprint_raw, "the hub names its own certificate");
+        }
         let key = state.finish(&hub_message).expect("spake finish");
-        if pair_mac(&key, PairSide::Hub, &self.fingerprint_raw) != mac {
+        if pair_mac(&key, PairSide::Hub, &identity) != mac {
             return Err("wrong PIN".into());
         }
-        let verification = pin_verification_code(&self.fingerprint_raw, &message, &hub_message);
-        self.send(ClientMsg::PairConfirm { mac: pair_mac(&key, PairSide::Client, &self.fingerprint_raw) }).await;
+        let verification = pin_verification_code(&identity, &message, &hub_message);
+        self.send(ClientMsg::PairConfirm { mac: pair_mac(&key, PairSide::Client, &identity) }).await;
         match self.next().await {
             HubMsg::Paired { device, secret } => Ok((device, STANDARD.decode(secret).expect("secret base64"), verification)),
             HubMsg::Error { message, .. } => Err(message),
@@ -1920,5 +1942,243 @@ async fn online_gc_keeps_referenced_files_and_serves_them_afterwards() {
         .await;
     assert_eq!((offset, last), (0, true));
     assert_eq!(STANDARD.decode(data).expect("chunk base64"), b"referenced content");
+    hub.stop().await;
+}
+
+// ---- a plain hub behind a TLS-terminating proxy ---------------------------------------------
+
+/// A test certificate authority and a leaf it issued for `localhost`: what a reverse proxy or a
+/// tunnel presents in front of the hub. In production the certificate comes from the tunnel or a
+/// public CA; the client checks it the same way, against the WebPKI roots.
+fn test_ca() -> (String, Vec<u8>, Vec<u8>) {
+    use rcgen::{BasicConstraints, CertificateParams, DnType, IsCa, Issuer, KeyPair, KeyUsagePurpose};
+    let mut ca_params = CertificateParams::new(Vec::new()).expect("CA params");
+    ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    ca_params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign, KeyUsagePurpose::DigitalSignature];
+    ca_params.distinguished_name.push(DnType::CommonName, "lcsync test CA");
+    let ca_key = KeyPair::generate().expect("CA key");
+    let ca_cert = ca_params.self_signed(&ca_key).expect("CA cert");
+    let issuer = Issuer::new(ca_params, ca_key);
+    let leaf_key = KeyPair::generate().expect("leaf key");
+    let leaf = CertificateParams::new(vec!["localhost".to_string()]).expect("leaf params").signed_by(&leaf_key, &issuer).expect("leaf");
+    (ca_cert.pem(), leaf.der().to_vec(), leaf_key.serialize_der())
+}
+
+/// Accept TLS with the proxy's certificate and pipe the plaintext to the hub: what a proxy or tunnel
+/// does to a `--tls none` hub.
+async fn start_tls_proxy(upstream: std::net::SocketAddr, cert_der: Vec<u8>, key_der: Vec<u8>) -> std::net::SocketAddr {
+    let cert = CertificateDer::from(cert_der);
+    let key = rustls::pki_types::PrivateKeyDer::Pkcs8(rustls::pki_types::PrivatePkcs8KeyDer::from(key_der));
+    let config = rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+        .with_safe_default_protocol_versions()
+        .expect("versions")
+        .with_no_client_auth()
+        .with_single_cert(vec![cert], key)
+        .expect("proxy server config");
+    let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("proxy bind");
+    let addr = listener.local_addr().expect("proxy addr");
+    tokio::spawn(async move {
+        loop {
+            let Ok((tcp, _)) = listener.accept().await else { return };
+            let acceptor = acceptor.clone();
+            tokio::spawn(async move {
+                let Ok(mut tls) = acceptor.accept(tcp).await else { return };
+                let Ok(mut plain) = TcpStream::connect(upstream).await else { return };
+                let _ = tokio::io::copy_bidirectional(&mut tls, &mut plain).await;
+            });
+        }
+    });
+    addr
+}
+
+/// A client that trusts the test CA and nothing else, as a WebPKI client trusts the public roots.
+async fn connect_webpki(proxy: std::net::SocketAddr, ca_pem: &str, path: &str) -> Socket {
+    let mut roots = rustls::RootCertStore::empty();
+    for cert in rustls_pemfile::certs(&mut ca_pem.as_bytes()) {
+        roots.add(cert.expect("CA certificate")).expect("trust anchor");
+    }
+    let config = rustls::ClientConfig::builder().with_root_certificates(roots).with_no_client_auth();
+    let tcp = TcpStream::connect(proxy).await.expect("tcp to the proxy");
+    let tls = tokio_rustls::TlsConnector::from(Arc::new(config))
+        .connect(ServerName::try_from("localhost").expect("server name"), tcp)
+        .await
+        .expect("tls to the proxy");
+    let url = format!("wss://localhost:{}{path}", proxy.port());
+    let limits = tokio_tungstenite::tungstenite::protocol::WebSocketConfig::default()
+        .max_message_size(Some(lightcraft_sync_proto::MAX_MESSAGE))
+        .max_frame_size(Some(lightcraft_sync_proto::MAX_MESSAGE));
+    let (ws, _) = tokio_tungstenite::client_async_with_config(url, tls, Some(limits)).await.expect("websocket through the proxy");
+    ws
+}
+
+/// A plain `ws://` client: the transport the proxy speaks to the hub.
+async fn connect_plain(addr: std::net::SocketAddr, path: &str) -> Result<WebSocketStream<TcpStream>, tokio_tungstenite::tungstenite::Error> {
+    let tcp = TcpStream::connect(addr).await?;
+    let limits = tokio_tungstenite::tungstenite::protocol::WebSocketConfig::default()
+        .max_message_size(Some(lightcraft_sync_proto::MAX_MESSAGE))
+        .max_frame_size(Some(lightcraft_sync_proto::MAX_MESSAGE));
+    let (ws, _) = tokio_tungstenite::client_async_with_config(format!("ws://{addr}{path}"), tcp, Some(limits)).await?;
+    Ok(ws)
+}
+
+async fn send_plain(ws: &mut WebSocketStream<TcpStream>, msg: ClientMsg) {
+    ws.send(Message::Text(serde_json::to_string(&msg).expect("serialize").into())).await.expect("send");
+}
+
+async fn next_plain(ws: &mut WebSocketStream<TcpStream>) -> HubMsg {
+    loop {
+        let message = timeout(Duration::from_secs(5), ws.next()).await.expect("hub message").expect("stream open").expect("ws frame");
+        match message {
+            Message::Text(text) => return serde_json::from_str(&text).expect("hub JSON"),
+            Message::Close(_) => panic!("hub closed the connection"),
+            _ => continue,
+        }
+    }
+}
+
+/// A hub with no TLS, reached through a proxy that terminates it: QR and PIN pairing work, the
+/// library is served, and every message still needs the paired device key.
+#[tokio::test]
+async fn a_plain_hub_behind_a_tls_proxy_pairs_and_serves_the_library() {
+    let dir = TempDir::new();
+    let hub = start_behind_proxy(&dir).await;
+    let (ca_pem, leaf, key) = test_ca();
+    let proxy = start_tls_proxy(hub.addr(), leaf, key).await;
+
+    // The pairing link points at the proxy's hostname and port, and pins nothing: the certificate
+    // belongs to the proxy and is checked against the public roots.
+    let answer = hub.admin(json!({ "cmd": "pair-qr", "host": "localhost", "port": proxy.port() }));
+    assert_eq!(answer["ok"], Value::Bool(true), "{answer}");
+    let url = answer["url"].as_str().expect("url");
+    let link = PairLink::parse(url).expect("pairing link");
+    assert_eq!(link.trust, TrustMode::WebPki);
+    assert_eq!(link.fingerprint, None);
+    assert_eq!((link.host.as_str(), link.port, link.path.as_str()), ("localhost", proxy.port(), WS_PATH));
+
+    // QR pairing through the proxy: the one-time token is the secret, TLS is the proxy's.
+    let mut client = Client::wrap(connect_webpki(proxy, &ca_pem, WS_PATH).await, raw_fingerprint(hub.fingerprint()));
+    let (_device, _secret) = client.pair_qr(&link.token, "laptop", DeviceKind::Desktop).await;
+    client.welcome().await;
+    client.file_list().await;
+    client.send(ClientMsg::LeaseRequest { travel: false }).await;
+    assert_eq!(client.grant().await.0, 1, "the proxy'd hub grants the lease");
+
+    // PIN pairing too, with the verification code agreeing on both screens: the client checks the
+    // hub's MAC against the identity the hub sends (it cannot see the hub's certificate).
+    let (first, outcome) = hub.start_pin().expect("pin");
+    let pin = first["pin"].as_str().expect("pin").to_string();
+    let mut phone = Client::wrap(connect_webpki(proxy, &ca_pem, WS_PATH).await, raw_fingerprint(hub.fingerprint()));
+    let (device, _secret, verification) = phone.pair_pin(&pin, "phone", DeviceKind::Phone).await.expect("PIN through the proxy");
+    phone.welcome().await;
+    match outcome.await.expect("outcome") {
+        PinOutcome::Paired { device: paired, verification: code, .. } => {
+            assert_eq!(paired, device.0);
+            assert_eq!(code, verification, "both screens show the same 8 hex digits");
+        }
+        PinOutcome::Failed(reason) => panic!("pairing failed: {reason}"),
+    }
+    hub.stop().await;
+}
+
+/// The whole point of the plain mode: the transport proves nothing, so the hub must refuse every
+/// library command until a connection proves it holds a paired device's key.
+#[tokio::test]
+async fn a_plain_hub_serves_nothing_without_a_paired_device_key() {
+    let dir = TempDir::new();
+    let hub = start_behind_proxy(&dir).await;
+    let mut ws = connect_plain(hub.addr(), WS_PATH).await.expect("plain websocket");
+    match next_plain(&mut ws).await {
+        HubMsg::Challenge { .. } => {}
+        other => panic!("expected a challenge, got {other:?}"),
+    }
+    send_plain(&mut ws, ClientMsg::SnapshotWant).await;
+    match next_plain(&mut ws).await {
+        HubMsg::Error { code, .. } => assert_eq!(code, ErrorCode::BadProof),
+        other => panic!("expected BadProof, got {other:?}"),
+    }
+    send_plain(&mut ws, ClientMsg::LeaseRequest { travel: false }).await;
+    match next_plain(&mut ws).await {
+        HubMsg::Error { code, .. } => assert_eq!(code, ErrorCode::BadProof),
+        other => panic!("expected BadProof, got {other:?}"),
+    }
+    // A made-up device id is not in the store: the proof cannot be checked against anything.
+    send_plain(
+        &mut ws,
+        ClientMsg::Hello {
+            protocol: PROTOCOL,
+            device: DeviceId("dnotpaired".into()),
+            proof: device_proof(&[1u8; 32], b"nonce"),
+            have: Position::ZERO,
+            app: "it".into(),
+            files: FilePolicy::Full,
+            name: None,
+            kind: None,
+            caps: Vec::new(),
+        },
+    )
+    .await;
+    match next_plain(&mut ws).await {
+        HubMsg::Error { code, .. } => assert_eq!(code, ErrorCode::BadProof),
+        other => panic!("expected BadProof, got {other:?}"),
+    }
+
+    // Pair a device over the plain socket, then show that knowing its id is not enough: the secret
+    // is what opens the library, and a wrong one is refused like an unknown device.
+    let token = pair_token(&hub);
+    let mut paired = connect_plain(hub.addr(), WS_PATH).await.expect("plain websocket");
+    let _ = next_plain(&mut paired).await;
+    send_plain(&mut paired, ClientMsg::Pair { pair: PairMethod::Qr { token }, name: "laptop".into(), kind: DeviceKind::Desktop }).await;
+    let device = match next_plain(&mut paired).await {
+        HubMsg::Paired { device, .. } => device,
+        other => panic!("expected Paired, got {other:?}"),
+    };
+    let mut impostor = connect_plain(hub.addr(), WS_PATH).await.expect("plain websocket");
+    let nonce = match next_plain(&mut impostor).await {
+        HubMsg::Challenge { nonce, .. } => STANDARD.decode(nonce).expect("nonce base64"),
+        other => panic!("expected a challenge, got {other:?}"),
+    };
+    send_plain(
+        &mut impostor,
+        ClientMsg::Hello {
+            protocol: PROTOCOL,
+            device: device.clone(),
+            proof: device_proof(&[0u8; 32], &nonce),
+            have: Position::ZERO,
+            app: "it".into(),
+            files: FilePolicy::Full,
+            name: None,
+            kind: None,
+            caps: Vec::new(),
+        },
+    )
+    .await;
+    match next_plain(&mut impostor).await {
+        HubMsg::Error { code, .. } => assert_eq!(code, ErrorCode::BadProof),
+        other => panic!("expected BadProof, got {other:?}"),
+    }
+    hub.stop().await;
+}
+
+/// The proxy routes one path to the hub; a handshake for another one is refused, and the pairing
+/// link carries the path so devices ask for the right one.
+#[tokio::test]
+async fn the_hub_serves_only_its_configured_websocket_path() {
+    let dir = TempDir::new();
+    let config = Config { tls: TlsMode::None, ws_path: "/hub/sync".into(), pair_trust: TrustMode::WebPki, ..fast() };
+    let hub = Hub::start(config, dir.path()).await.expect("plain hub starts");
+
+    let wrong = connect_plain(hub.addr(), WS_PATH).await;
+    assert!(wrong.is_err(), "the default path is not served");
+
+    let mut ws = connect_plain(hub.addr(), "/hub/sync").await.expect("the configured path upgrades");
+    match next_plain(&mut ws).await {
+        HubMsg::Challenge { .. } => {}
+        other => panic!("expected a challenge, got {other:?}"),
+    }
+
+    let answer = hub.admin(json!({ "cmd": "pair-qr", "host": "hub.example.com", "port": 443 }));
+    let link = PairLink::parse(answer["url"].as_str().expect("url")).expect("link");
+    assert_eq!((link.port, link.path.as_str()), (443, "/hub/sync"));
     hub.stop().await;
 }

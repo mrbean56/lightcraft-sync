@@ -1468,6 +1468,8 @@ fn ui_commands_10(app: &mut LightcraftApp, ctx: &egui::Context, id: &str, p: &Va
                 port: lightcraft_sync_proto::DEFAULT_PORT,
                 pin: String::new(),
                 mode: "qr".into(),
+                trust: "pinned".into(),
+                path: String::new(),
                 force_confirm: false,
                 unpair_confirm: false,
             });

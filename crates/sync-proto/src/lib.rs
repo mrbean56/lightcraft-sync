@@ -2,9 +2,14 @@
 //!
 //! One device at a time holds the **lease** and writes the catalog; every record it appends to
 //! `catalog.log` is sent to the hub as soon as possible and fanned out to the other devices, which
-//! apply it to their local read-only replica. Transport: TLS (hub cert pinned by fingerprint) +
-//! WebSocket, one JSON text frame per message ([`ClientMsg`] up, [`HubMsg`] down). Binary file data
-//! travels base64 in [`ClientMsg::FileChunk`] / [`HubMsg::FileChunk`].
+//! apply it to their local read-only replica. Transport: TLS + WebSocket, one JSON text frame per
+//! message ([`ClientMsg`] up, [`HubMsg`] down). Binary file data travels base64 in
+//! [`ClientMsg::FileChunk`] / [`HubMsg::FileChunk`].
+//!
+//! TLS is trusted one of two ways ([`TrustMode`]): the hub's self-signed certificate pinned by the
+//! fingerprint in the pairing link, or a normal WebPKI certificate for a hostname when a reverse
+//! proxy or tunnel terminates TLS in front of the hub. Either way what authenticates a *device* is
+//! the pairing (a QR token or a SPAKE2 PIN) and the per-device HMAC secret, not the certificate.
 //!
 //! Records carry the **portable** form of a `catalog.log` line: the sender replaced its library
 //! root with [`LIB_ROOT`]; the receiver puts its own root back (and recomputes the record CRC).
@@ -50,6 +55,8 @@ pub fn is_preview(path: &str) -> bool {
 }
 /// Default hub port (TLS WebSocket at path [`WS_PATH`]).
 pub const DEFAULT_PORT: u16 = 7991;
+/// Port a WebPKI pairing link assumes when it has none: the TLS-terminating proxy answers 443.
+pub const WEBPKI_PORT: u16 = 443;
 pub const WS_PATH: &str = "/sync";
 /// Lease timing (ms). Holder renews every `LEASE_TTL_MS / 2`, retries every `RETRY_MS`, and treats
 /// the lease as lost (goes read-only) when less than `LOST_MARGIN_MS` remains. After expiry the hub
@@ -77,6 +84,38 @@ pub const PAIR_PIN_TTL_MS: u64 = 2 * 60_000;
 pub const PAIR_PIN_ATTEMPTS: u32 = 5;
 /// Length of a per-device secret (an HMAC-SHA256 key), in bytes.
 pub const DEVICE_SECRET_LEN: usize = 32;
+
+/// How a client authenticates the hub's TLS endpoint (carried by the pairing link and kept with
+/// the credentials).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TrustMode {
+    /// The hub's own self-signed certificate, pinned by the fingerprint the pairing link carries.
+    /// A hub started by hand listens with it ([`DEFAULT_PORT`]).
+    #[default]
+    Pinned,
+    /// A WebPKI certificate for the hostname: a reverse proxy, a tunnel (Cloudflare, Tailscale
+    /// Serve/Funnel) or a web server (nginx, Caddy, Traefik) terminates TLS and forwards plain
+    /// WebSocket to the hub's private port.
+    WebPki,
+}
+
+impl TrustMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            TrustMode::Pinned => "pinned",
+            TrustMode::WebPki => "webpki",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<TrustMode> {
+        match s {
+            "pinned" => Some(TrustMode::Pinned),
+            "webpki" => Some(TrustMode::WebPki),
+            _ => None,
+        }
+    }
+}
 
 /// Where a replica is in the record stream: last applied `seq` and the rolling checksum after it.
 /// `Position::ZERO` = empty library / nothing applied.
@@ -297,6 +336,11 @@ pub enum HubMsg {
     PairPin {
         spake: String,
         mac: String,
+        /// The hub's certificate SHA-256 (lowercase hex): what a client verifies the MAC and the
+        /// verification code against when a proxy terminates TLS and it cannot see that
+        /// certificate ([`TrustMode::WebPki`]). Absent from an older hub.
+        #[serde(default)]
+        id: Option<String>,
     },
     /// Pairing done: store `device` and `secret` (base64, 32 bytes) securely.
     Paired {
@@ -440,9 +484,164 @@ pub fn pin_verification_code(fingerprint: &[u8; 32], client_msg: &[u8], hub_msg:
     d[..4].iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// QR payload for pairing.
+/// QR payload for pairing a hub that terminates its own TLS: the client pins `fingerprint_hex`
+/// (the same link as [`PairLink`] with [`TrustMode::Pinned`]).
 pub fn pair_url(host: &str, port: u16, token: &str, fingerprint_hex: &str) -> String {
-    format!("lcsync://{host}:{port}/pair?t={token}&fp={fingerprint_hex}")
+    PairLink {
+        host: host.to_string(),
+        port,
+        path: WS_PATH.to_string(),
+        token: token.to_string(),
+        trust: TrustMode::Pinned,
+        fingerprint: Some(fingerprint_hex.to_string()),
+    }
+    .to_url()
+}
+
+/// Everything a pairing link says: where the hub is, which WebSocket path it serves, and what TLS
+/// trust mode it expects.
+///
+/// ```
+/// # use lightcraft_sync_proto::{PairLink, TrustMode};
+/// let pinned = PairLink::parse(&format!("lcsync://203.0.113.11:7991/pair?t=abc&fp={}", "ab".repeat(32))).unwrap();
+/// assert_eq!(pinned.trust, TrustMode::Pinned);
+/// assert_eq!(pinned.path, "/sync");
+/// let proxied =
+///     PairLink::parse("lcsync://hub.example.com/pair?t=abc&trust=webpki&p=%2Fhub%2Fsync").unwrap();
+/// assert_eq!(proxied.trust, TrustMode::WebPki);
+/// assert_eq!(proxied.port, 443);
+/// assert_eq!(proxied.path, "/hub/sync");
+/// assert_eq!(proxied.to_url(), "lcsync://hub.example.com:443/pair?t=abc&trust=webpki&p=/hub/sync");
+/// ```
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PairLink {
+    pub host: String,
+    pub port: u16,
+    /// WebSocket path the hub serves (`/sync` unless the proxy routes another one).
+    pub path: String,
+    pub token: String,
+    pub trust: TrustMode,
+    /// Lowercase hex SHA-256 of the hub certificate ([`cert_fingerprint`]); only a pinned link has
+    /// one.
+    pub fingerprint: Option<String>,
+}
+
+impl PairLink {
+    /// `lcsync://HOST[:PORT]/pair?t=TOKEN[&fp=HEX][&trust=webpki][&p=PATH]`.
+    pub fn to_url(&self) -> String {
+        let mut url = format!("lcsync://{}:{}/pair?t={}", self.host, self.port, percent_encode(&self.token));
+        if let Some(fingerprint) = &self.fingerprint {
+            url.push_str("&fp=");
+            url.push_str(fingerprint);
+        }
+        if self.trust == TrustMode::WebPki {
+            url.push_str("&trust=webpki");
+        }
+        if self.path != WS_PATH {
+            url.push_str("&p=");
+            url.push_str(&percent_encode(&self.path));
+        }
+        url
+    }
+
+    /// Parse a link. A missing port is [`WEBPKI_PORT`] for a WebPKI link and [`DEFAULT_PORT`] for a
+    /// pinned one; a pinned link must carry `fp`, a WebPKI link must not.
+    pub fn parse(url: &str) -> Result<PairLink, String> {
+        let rest = url.trim().strip_prefix("lcsync://").ok_or("pairing URL must start with lcsync://")?;
+        let (authority, query) = rest.split_once('?').ok_or("pairing URL has no query")?;
+        let (authority, path) = authority.split_once('/').ok_or("pairing URL has no path")?;
+        if path.trim_end_matches('/') != "pair" {
+            return Err(format!("unexpected pairing path /{path}"));
+        }
+        let (host, port) = split_host_port(authority)?;
+        let mut token = None;
+        let mut fingerprint = None;
+        let mut trust = None;
+        let mut ws_path = None;
+        for pair in query.split('&') {
+            match pair.split_once('=') {
+                Some(("t", v)) => token = Some(percent_decode(v)?),
+                Some(("fp", v)) => fingerprint = Some(v.to_string()),
+                Some(("trust", v)) => trust = Some(TrustMode::parse(v).ok_or_else(|| format!("unknown trust mode {v:?}"))?),
+                Some(("p", v)) => ws_path = Some(percent_decode(v)?),
+                _ => {}
+            }
+        }
+        let trust = trust.unwrap_or_default();
+        let port = port.unwrap_or(match trust {
+            TrustMode::Pinned => DEFAULT_PORT,
+            TrustMode::WebPki => WEBPKI_PORT,
+        });
+        let token = token.ok_or("pairing URL has no token")?;
+        let fingerprint = match (trust, fingerprint) {
+            (TrustMode::Pinned, Some(fingerprint)) => {
+                if fingerprint.len() != 64 || !fingerprint.chars().all(|c| c.is_ascii_hexdigit()) {
+                    return Err("pairing URL's fp is not 64 hex characters".into());
+                }
+                Some(fingerprint.to_ascii_lowercase())
+            }
+            (TrustMode::Pinned, None) => return Err("pairing URL has no fp".into()),
+            (TrustMode::WebPki, Some(_)) => return Err("a webpki pairing URL pins no certificate".into()),
+            (TrustMode::WebPki, None) => None,
+        };
+        let path = ws_path.unwrap_or_else(|| WS_PATH.to_string());
+        if !path.starts_with('/') {
+            return Err(format!("pairing URL's path {path:?} does not start with /"));
+        }
+        Ok(PairLink { host, port, path, token, trust, fingerprint })
+    }
+}
+
+fn split_host_port(authority: &str) -> Result<(String, Option<u16>), String> {
+    let (host, port) = if let Some(rest) = authority.strip_prefix('[') {
+        let (host, tail) = rest.split_once(']').ok_or("unterminated IPv6 host")?;
+        (host.to_string(), tail.strip_prefix(':'))
+    } else {
+        match authority.rsplit_once(':') {
+            Some((h, p)) => (h.to_string(), Some(p)),
+            None => (authority.to_string(), None),
+        }
+    };
+    let port = match port {
+        Some(port) => Some(port.parse().map_err(|_| format!("bad port {port:?} in pairing URL"))?),
+        None => None,
+    };
+    if host.is_empty() {
+        return Err("pairing URL has no host".into());
+    }
+    Ok((host, port))
+}
+
+fn percent_encode(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for byte in s.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' | b'/' => out.push(byte as char),
+            _ => {
+                use std::fmt::Write;
+                let _ = write!(out, "%{byte:02X}");
+            }
+        }
+    }
+    out
+}
+
+fn percent_decode(s: &str) -> Result<String, String> {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            let hex = s.get(i + 1..i + 3).ok_or_else(|| format!("truncated escape in {s:?}"))?;
+            let byte = u8::from_str_radix(hex, 16).map_err(|_| format!("bad escape in {s:?}"))?;
+            out.push(byte);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8(out).map_err(|_| format!("{s:?} is not UTF-8"))
 }
 
 /// Lowercase hex SHA-256 of a certificate's DER: the hub fingerprint in the QR payload and on both
@@ -503,6 +702,80 @@ pub fn pair_mac(key: &[u8], side: PairSide, fingerprint: &[u8; 32]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pinned_link_keeps_the_url_old_clients_know() {
+        let hex = "ab".repeat(32);
+        let url = pair_url("203.0.113.11", 7991, "abc", &hex);
+        assert_eq!(url, format!("lcsync://203.0.113.11:7991/pair?t=abc&fp={hex}"));
+        let link = PairLink::parse(&url).unwrap();
+        assert_eq!(link.trust, TrustMode::Pinned);
+        assert_eq!(link.path, WS_PATH);
+        assert_eq!(link.fingerprint.as_deref(), Some(hex.as_str()));
+        assert_eq!(link.to_url(), url);
+    }
+
+    #[test]
+    fn a_webpki_link_carries_the_mode_the_port_and_the_path() {
+        let link = PairLink {
+            host: "hub.example.com".into(),
+            port: WEBPKI_PORT,
+            path: "/hub/sync".into(),
+            token: "to ken".into(),
+            trust: TrustMode::WebPki,
+            fingerprint: None,
+        };
+        let url = link.to_url();
+        assert_eq!(url, "lcsync://hub.example.com:443/pair?t=to%20ken&trust=webpki&p=/hub/sync");
+        assert_eq!(PairLink::parse(&url).unwrap(), link);
+        // a link with no port: 443 for webpki, the hub's own port for pinned
+        let parsed = PairLink::parse("lcsync://hub.example.com/pair?t=x&trust=webpki").unwrap();
+        assert_eq!(parsed.port, WEBPKI_PORT);
+        let v6 = PairLink::parse(&format!("lcsync://[2001:db8::1]/pair?t=x&fp={}", "cd".repeat(32))).unwrap();
+        assert_eq!((v6.host.as_str(), v6.port), ("2001:db8::1", DEFAULT_PORT));
+    }
+
+    #[test]
+    fn a_link_that_contradicts_its_mode_is_refused() {
+        let fp = "ab".repeat(32);
+        assert!(PairLink::parse("https://hub.example.com/pair?t=x").is_err());
+        assert!(PairLink::parse("lcsync://host:7991/pair?t=x").is_err(), "pinned needs a fingerprint");
+        assert!(PairLink::parse("lcsync://host/pair?t=x&fp=00").is_err(), "fp is not 64 hex");
+        assert!(PairLink::parse(&format!("lcsync://host/pair?t=x&trust=webpki&fp={fp}")).is_err(), "webpki pins nothing");
+        assert!(PairLink::parse("lcsync://host/pair?t=x&trust=elsewhere&fp=00").is_err());
+        assert!(PairLink::parse("lcsync://host/pair?fp=").is_err(), "no token");
+        assert!(PairLink::parse(&format!("lcsync://host/pair?t=x&fp={fp}&p=hub")).is_err(), "path must start with /");
+    }
+
+    #[test]
+    fn trust_modes_are_lowercase_in_credentials_and_default_to_pinned() {
+        assert_eq!(serde_json::to_string(&TrustMode::WebPki).unwrap(), "\"webpki\"");
+        assert_eq!(serde_json::from_str::<TrustMode>("\"pinned\"").unwrap(), TrustMode::Pinned);
+        // a credentials file from before the field existed reads as pinned
+        #[derive(serde::Deserialize)]
+        struct Old {
+            #[serde(default)]
+            trust: TrustMode,
+        }
+        assert_eq!(serde_json::from_str::<Old>("{}").unwrap().trust, TrustMode::Pinned);
+        assert_eq!(TrustMode::parse("webpki"), Some(TrustMode::WebPki));
+        assert_eq!(TrustMode::parse("none"), None);
+    }
+
+    #[test]
+    fn pair_pin_identifies_the_hub_and_an_old_one_still_parses() {
+        let old = r#"{"type":"pairPin","spake":"c3Bha2U=","mac":"bWFj"}"#;
+        match serde_json::from_str::<HubMsg>(old).unwrap() {
+            HubMsg::PairPin { spake, mac, id } => {
+                assert_eq!((spake.as_str(), mac.as_str(), id), ("c3Bha2U=", "bWFj", None));
+            }
+            other => panic!("{other:?}"),
+        }
+        let new = HubMsg::PairPin { spake: "s".into(), mac: "m".into(), id: Some("ab".repeat(32)) };
+        let json = serde_json::to_string(&new).unwrap();
+        assert!(json.contains("\"id\":\""), "{json}");
+        assert_eq!(serde_json::from_str::<HubMsg>(&json).unwrap(), new);
+    }
 
     #[test]
     fn positions_chain_and_refuse_gaps() {
