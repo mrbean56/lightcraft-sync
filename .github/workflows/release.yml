@@ -128,6 +128,8 @@ jobs:
           path: dist/release/*
           if-no-files-found: error
           retention-days: 7
+          # A re-run of the job replaces the previous attempt's artifact instead of failing.
+          overwrite: true
 
   # Desktop — Windows x64 (MSI + portable ZIP). packaging/windows/package.ps1 installs its WiX
   # extensions itself; signing is skipped with a warning when no certificate secrets are set.
@@ -171,6 +173,8 @@ jobs:
           path: dist/release/*
           if-no-files-found: error
           retention-days: 7
+          # A re-run of the job replaces the previous attempt's artifact instead of failing.
+          overwrite: true
 
   # Desktop — macOS universal .dmg + CLI zip. Unsigned (ad-hoc codesign) unless the release
   # environment holds the Apple certificate and notarization credentials; users open the app with
@@ -229,6 +233,8 @@ jobs:
           path: dist/release/*
           if-no-files-found: error
           retention-days: 7
+          # A re-run of the job replaces the previous attempt's artifact instead of failing.
+          overwrite: true
 
   # Hub — static musl binaries for x86_64 and aarch64. `cross` provides the musl toolchains (the
   # hub pulls in ring, which needs a real cross toolchain); CARGO_PROFILE_RELEASE_STRIP keeps the
@@ -283,6 +289,8 @@ jobs:
           path: dist/release/*
           if-no-files-found: error
           retention-days: 7
+          # A re-run of the job replaces the previous attempt's artifact instead of failing.
+          overwrite: true
 
   # Hub — .deb and .rpm, built by the native-packaging piece from the static binaries above. The
   # call is skipped (green) until packaging/hub/package.sh exists; see docs/release-interfaces.md.
@@ -323,6 +331,8 @@ jobs:
           path: dist/release/*.deb
           if-no-files-found: error
           retention-days: 7
+          # A re-run of the job replaces the previous attempt's artifact instead of failing.
+          overwrite: true
       - uses: actions/upload-artifact@v7
         if: steps.script.outputs.exists == 'true'
         with:
@@ -330,6 +340,8 @@ jobs:
           path: dist/release/*.rpm
           if-no-files-found: error
           retention-days: 7
+          # A re-run of the job replaces the previous attempt's artifact instead of failing.
+          overwrite: true
 
   # Hub — multi-arch image on GHCR. Both architectures come from the Dockerfile's own cross build
   # (TARGETARCH), so QEMU has to be set up. Skipped until packaging/hub/Dockerfile exists.
@@ -475,6 +487,8 @@ jobs:
           path: dist/release/*.apk
           if-no-files-found: error
           retention-days: 7
+          # A re-run of the job replaces the previous attempt's artifact instead of failing.
+          overwrite: true
 
   # iOS — unsigned .ipa from apps/lightcraft-ios (the iOS piece, when it lands). The contract is
   # documented in docs/release-interfaces.md: the script writes *.ipa into the directory it is
@@ -521,6 +535,8 @@ jobs:
           path: dist/release/*.ipa
           if-no-files-found: error
           retention-days: 7
+          # A re-run of the job replaces the previous attempt's artifact instead of failing.
+          overwrite: true
 
   # Draft release with every artifact. Re-running the workflow on the same tag replaces the assets
   # of the existing draft; it never overwrites a published release (GitHub refuses, and the run

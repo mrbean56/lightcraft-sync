@@ -150,7 +150,8 @@ The macOS and Windows scripts pick up the same environment variables (`MACOS_SIG
 - `actionlint` validates every workflow; `packaging-lint.yml` runs it (with shellcheck and the
   packaging scripts' Python tests) on any change under `.github/workflows/`, `packaging/` or
   `scripts/`.
-- `scripts/check-private.sh` must pass; the `Private content check` workflow runs it on every PR.
+- `scripts/check-private.sh` must pass; the `Private content check` workflow runs it on every PR, and
+  the release's `prepare` job runs it again before any tag builds.
 - A dry run (`workflow_dispatch`) is the cheapest full check of the pipeline. GitHub Actions must be
   enabled and billing healthy on the account for any of this to run, so the first tag after a long
   pause should be treated as the real rehearsal.
