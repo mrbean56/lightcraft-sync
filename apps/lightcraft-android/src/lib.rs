@@ -818,7 +818,7 @@ impl MobileSession {
     /// trust mode, the WebSocket path and the one-time token. `name` is this phone in the hub's
     /// device list. Blocks: call it off the UI thread.
     pub fn sync_pair_link(&self, link: String, name: String) -> Result<(), MobileError> {
-        self.pair_link_now(&link.trim().to_string(), &name)
+        self.pair_link_now(link.trim(), &name)
     }
 
     /// Start (or resume) live sync on a background thread: attach the engine, connect to the hub,
