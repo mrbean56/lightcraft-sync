@@ -1,0 +1,25 @@
+# Cloudflare Tunnel ingress for a locally-managed tunnel (credentials file on disk).
+#
+# The compose overlay uses TUNNEL_TOKEN instead and takes this ingress from the Zero Trust
+# dashboard. Copy this file to /etc/cloudflared/config.yml for a native install, replace the
+# tunnel id and hostnames, and run:
+#
+#   sudo cloudflared service install
+#   # reads /etc/cloudflared/config.yml; or: sudo cloudflared --config /etc/cloudflared/config.yml tunnel run
+#
+# `service: https://hub:7991` is right for the compose network; on a native install use
+# https://127.0.0.1:7991. `noTLSVerify` is required because the hub presents its own self-signed
+# certificate and clients pin it; the edge certificate is what they see instead.
+tunnel: 00000000-0000-0000-0000-000000000000
+credentials-file: /etc/cloudflared/00000000-0000-0000-0000-000000000000.json
+
+ingress:
+  - hostname: sync.example.com
+    service: https://hub:7991
+    originRequest:
+      noTLSVerify: true
+
+  - hostname: admin.example.com
+    service: http://hub:7992
+
+  - service: http_status:404
