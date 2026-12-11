@@ -3990,7 +3990,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                         PhotoFiles.share(getApplication(), uri, file.mimeType)
                     } else {
                         say("Saved ${file.fileName} (${file.width}×${file.height}) to Pictures/LightCraft", "Share") {
-                            PhotoFiles.share(getApplication(), uri, file.mimeType)
+                            // the snackbar's Share sends the clean picture too, not the saved copy
+                            export(exportChoice, share = true)
                         }
                     }
                 }
