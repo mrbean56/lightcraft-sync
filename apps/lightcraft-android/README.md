@@ -99,7 +99,8 @@ rebuilds only what changed. Gradle finds `cargo` in `~/.cargo/bin` (or `$CARGO`)
 - **Export** renders and encodes in the engine (`export`, the `app.export` options) and the app
   writes the bytes into `Pictures/LightCraft` through MediaStore (no storage permission needed).
   A share goes from the app's cache through its `FileProvider` instead (`PhotoFiles.shareable`), so
-  it leaves no copy in the phone's photos.
+  it leaves no copy in the phone's photos. Share uses the saved export settings without the border
+  and watermark (the clean picture); Export keeps them.
 - **Undo** is the engine's one history. The editor reaches back only to when its photo was opened
   (`open_photo` marks the history; `close_editor` lifts the mark), so the library's steps stay out of
   its Undo. A mode's Cancel (Crop, Profiles) takes back every step after a mark taken as it opened
