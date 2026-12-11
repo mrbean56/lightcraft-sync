@@ -602,6 +602,15 @@ jobs:
       - name: Checksums
         run: |
           set -euo pipefail
+          # The buildx build record is pipeline state, not an asset.
+          rm -f artifacts/*.dockerbuild
+          # GitHub replaces '~' in an asset name with '.'; nfpm writes it for a pre-release
+          # version (the correct Debian ordering). Rename the files first, so every name in
+          # SHA256SUMS is the name the release actually carries and `sha256sum -c` works.
+          for f in artifacts/*~*; do
+            [ -e "$f" ] || continue
+            mv -- "$f" "${f//\~/.}"
+          done
           cd artifacts
           sha256sum -- * > ../SHA256SUMS
           cd ..
