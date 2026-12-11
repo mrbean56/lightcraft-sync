@@ -1694,7 +1694,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val ids = selected.toList()
         if (ids.isEmpty() || sharingSelected) return
         sharingSelected = true
-        val options = exportChoice.json()
+        // a shared photo is the clean picture: the export's border and watermark are not sent
+        val options = exportChoice.clean().json()
         viewModelScope.launch {
             val app = getApplication<Application>()
             val result = runCatching {
@@ -3963,7 +3964,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val remembered = if (choice.format == "original") choice.copy(format = exportChoice.format.takeIf { it != "original" } ?: ExportChoice().format) else choice
         exportChoice = remembered
         prefs.edit().putString("export", remembered.prefs()).apply()
-        val options = choice.json()
+        // sharing sends the clean picture: the choice is still remembered with its border and
+        // watermark for Export
+        val options = (if (share) choice.clean() else choice).json()
         viewModelScope.launch {
             // export and share need the original too: the same fetch-on-open as the viewer
             if (!ensureOriginal(e, ed)) {

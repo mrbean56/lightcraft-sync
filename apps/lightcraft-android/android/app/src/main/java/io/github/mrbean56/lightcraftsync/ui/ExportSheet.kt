@@ -200,6 +200,9 @@ data class ExportChoice(
         }
     }
 
+    /** These settings without the export-only decoration: what Share sends (Export keeps them). */
+    fun clean(): ExportChoice = copy(watermark = false, border = false)
+
     /** The options as the engine's export takes them. */
     fun json(): String {
         val o = JSONObject()
