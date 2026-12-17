@@ -1,15 +1,15 @@
 [versions]
-agp = "9.2.1"
-kotlin = "2.3.21"
-composeBom = "2026.09.00"
+agp = "9.5.3"
+kotlin = "2.5.0"
+composeBom = "2026.12.00"
 coreKtx = "1.17.0"
 lifecycle = "2.9.4"
 activityCompose = "1.11.0"
-kotlinxCoroutines = "1.10.2"
+kotlinxCoroutines = "1.11.0"
 # UniFFI's Kotlin bindings call the Rust library through JNA (Apache-2.0)
 jna = "5.19.1"
 junit = "4.13.2"
-work = "2.10.5"
+work = "2.12.0"
 
 [libraries]
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }
